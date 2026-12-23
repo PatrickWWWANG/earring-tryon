@@ -50,6 +50,7 @@
   function predict(rgb) {
     return new Promise(resolve => {
       const url = new URL('assets/segmentation/worker.js', script);
+      url.search = new URL(script).search;
       if (url.origin !== root.location.origin) return resolve(null);
       const worker = new Worker(url, { type: 'module' });
       const timeout = setTimeout(() => finish(null), 60000);

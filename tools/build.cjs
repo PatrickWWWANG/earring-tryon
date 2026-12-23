@@ -16,7 +16,7 @@ const publicFiles = [
   'studio/old-model.js',
   'studio/segment.js',
   'studio/assets/segmentation/worker.js',
-  'studio/assets/segmentation/ort.wasm.bundle.min.mjs',
+  'studio/assets/segmentation/ort.wasm.bundle.min.js',
   'studio/assets/segmentation/ort-wasm-simd-threaded.wasm',
   'studio/assets/segmentation/u2netp.onnx',
   'studio/assets/segmentation/NOTICE.txt',

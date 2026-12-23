@@ -42,7 +42,7 @@ function page(Worker) {
 
 test('packaged model and runtime match the documented releases', () => {
   const notice = fs.readFileSync(path.join(assets, 'NOTICE.txt'), 'utf8');
-  for (const name of ['u2netp.onnx', 'ort.wasm.bundle.min.mjs', 'ort-wasm-simd-threaded.wasm']) {
+  for (const name of ['u2netp.onnx', 'ort.wasm.bundle.min.js', 'ort-wasm-simd-threaded.wasm']) {
     const bytes = fs.readFileSync(path.join(assets, name));
     const digest = createHash('sha256').update(bytes).digest('hex');
     assert.ok(notice.includes(digest), name + ' must match NOTICE.txt');
@@ -130,7 +130,7 @@ test('real U²-NetP and WASM extract a hoop on a textured surface without upload
   let terminated = false;
   const api = page(class {
     constructor(url, options) {
-      assert.equal(url.href, 'https://studio.example/shop/studio/assets/segmentation/worker.js');
+      assert.equal(url.href, 'https://studio.example/shop/studio/assets/segmentation/worker.js?v=1');
       assert.equal(options.type, 'module');
     }
     postMessage(rgb) {

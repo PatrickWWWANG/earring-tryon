@@ -1,4 +1,4 @@
-import * as ort from './ort.wasm.bundle.min.mjs';
+import * as ort from './ort.wasm.bundle.min.js';
 
 const side = 320;
 const area = side * side;

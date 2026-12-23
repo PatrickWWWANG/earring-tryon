@@ -31,7 +31,7 @@ https://github.com/microsoft/onnxruntime/tree/v1.31.1
 Copyright (c) Microsoft Corporation. All rights reserved.
 See LICENSE-ONNX-RUNTIME.txt (MIT) and ThirdPartyNotices.txt.
 
-ort.wasm.bundle.min.mjs
+ort.wasm.bundle.min.mjs (served as ort.wasm.bundle.min.js for JavaScript MIME support)
 SHA-256 51bd7168175767324ab0acfcfc4ca94a096a3826e3ebac9ccc4f195eb865f8dd
 ort-wasm-simd-threaded.wasm
 SHA-256 4b884c203b0fa48d057be3332c65513ff85aa3c5bddd6946acc0fab7ecda001d

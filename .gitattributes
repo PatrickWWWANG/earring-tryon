@@ -3,5 +3,5 @@
 *.tflite binary
 *.onnx binary
 *.wasm binary
-studio/assets/segmentation/*.mjs binary
+studio/assets/segmentation/*.min.js binary
 studio/assets/segmentation/*.txt binary
