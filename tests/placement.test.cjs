@@ -65,20 +65,31 @@ test('Turning and tilting the head give separate pose cues for each visible ear'
   }
 });
 
-test('The bundled sample gives one visible lobe and follows horizontal reflection', t => {
+function sample(t) {
   // Pillow is optional. Use it solely to decode the existing WebP fixture.
   const decode = 'from PIL import Image; import sys; ' +
     'sys.stdout.buffer.write(Image.open(sys.argv[1]).convert("RGBA").resize((128,128)).tobytes())';
   const result = spawnSync('python', ['-c', decode, path.join(assets, 'portrait.webp')]);
   if (result.error?.code === 'ENOENT' || /No module named .PIL/.test(result.stderr)) {
-    return t.skip('Install Python and Pillow to test the WebP portrait');
+    t.skip('Install Python and Pillow to test the WebP portrait');
+    return null;
   }
   assert.equal(result.status, 0, String(result.stderr));
-  const data = new Uint8ClampedArray(result.stdout);
-  const points = estimate(model, frame(data));
+  return new Uint8ClampedArray(result.stdout);
+}
+
+test('The bundled sample gives one visible lobe and follows horizontal reflection', t => {
+  const data = sample(t);
+  if (!data) return;
+  const points = estimate(model, frame(data), () => assert.fail('A large face needs no extra crop'));
   assert.equal(points.length, 1);
   assert.ok(Math.abs(points[0].x - 0.72) < 0.04 && Math.abs(points[0].y - 0.45) < 0.04);
   assert.ok(Math.abs(points[0].faceWidth / 128 - 0.584) < 0.025);
+  const crop = {data, x:37, y:170, width:600, height:880, s:128/320};
+  const [offset] = estimate(model, crop);
+  assert.ok(Math.abs(offset.x * crop.width - (crop.x + points[0].x * 320)) < 1e-6);
+  assert.ok(Math.abs(offset.y * crop.height - (crop.y + points[0].y * 320)) < 1e-6);
+  assert.ok(Math.abs(offset.roll - points[0].roll) < 1e-6);
   const pixels = new Uint32Array(data.buffer);
   for (let i = 0; i < pixels.length; i += 128) pixels.subarray(i, i + 128).reverse();
   const mirrored = estimate(model, frame(data));
@@ -91,6 +102,41 @@ test('The bundled sample gives one visible lobe and follows horizontal reflectio
   assert.ok(points[0].yaw < -0.5 && points[0].yaw >= -1);
   assert.ok(Math.abs(mirrored[0].yaw + points[0].yaw) < 0.01);
   assert.ok(Math.abs(mirrored[0].roll + points[0].roll) < 0.1);
+});
+
+test('A small off-center face gets one sharper crop and rejects a different face location', t => {
+  const source = sample(t);
+  if (!source) return;
+  // Place the bundled portrait inside a larger scene. Read each model
+  // input directly from the fixture, so the second pass sees finer details.
+  const pixels = new Uint32Array(source.buffer);
+  function scene({x=0, y=0, side=128} = {}, left=25) {
+    const data = new Uint8ClampedArray(128*128*4).fill(155);
+    const dst = new Uint32Array(data.buffer);
+    for (let j = 0; j < 128; j++) {
+      for (let i = 0; i < 128; i++) {
+        const u = Math.floor((x + (i+0.5)*side/128 - left)*4);
+        const v = Math.floor((y + (j+0.5)*side/128 - 38)*4);
+        if (u >= 0 && u < 128 && v >= 0 && v < 128) dst[j*128+i] = pixels[v*128+u];
+      }
+    }
+    return {...frame(data), x, y, s:128/side};
+  }
+  const full = scene(), coarse = estimate(model, full);
+  let crops = 0;
+  const refined = estimate(model, full, crop => {
+    crops++;
+    assert.ok(crop.side < 95 && crop.side > 48);
+    assert.ok(crop.x >= 0 && crop.y >= 0 && crop.x + crop.side <= 128 && crop.y + crop.side <= 128);
+    return scene(crop);
+  });
+  assert.equal(crops, 1);
+  assert.equal(refined.length, 1);
+  assert.equal(refined[0].side, 1);
+  const error = p => Math.hypot(p.x*128 - (25 + 0.72*32), p.y*128 - (38 + 0.45*32));
+  assert.ok(error(refined[0]) < 1.5);
+  assert.ok(error(refined[0]) < error(coarse[0]));
+  assert.deepEqual(estimate(model, full, crop => scene(crop, 41)), coarse);
 });
 
 test('A stalled model body times out, retries once, and allows a subsequent load', async t => {

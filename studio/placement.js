@@ -195,14 +195,17 @@
       f.center.y - best.center.y) < best.width * 0.28);
     const sum = group.reduce((s, f) => s + f.score, 0);
     const average = field => group.reduce((s, f) => s + f.score * field(f), 0) / sum;
-    return { score:best.score, width:average(f => f.width), points:best.points.map((_, j) => ({
+    return { score:best.score, width:average(f => f.width),
+      center:{x:average(f => f.center.x), y:average(f => f.center.y)},
+      points:best.points.map((_, j) => ({
       x:average(f => f.points[j].x), y:average(f => f.points[j].y)
     })) };
   }
 
-  function frame(canvas, scale) {
-    const side = scale * Math.max(canvas.width, canvas.height);
-    const x = (canvas.width - side) / 2, y = (canvas.height - side) * (scale === 1 ? 0.5 : 0.36);
+  function frame(canvas, scale, crop) {
+    const side = crop?.side ?? scale * Math.max(canvas.width, canvas.height);
+    const x = crop?.x ?? (canvas.width - side) / 2;
+    const y = crop?.y ?? (canvas.height - side) * (scale === 1 ? 0.5 : 0.36);
     const small = document.createElement('canvas');
     small.width = small.height = size;
     const ctx = small.getContext('2d', { alpha:false });
@@ -292,9 +295,7 @@
 
   // A second pass in the opposite orientation reduces directional bias. Only
   // average predictions that agree on the same side of the same face.
-  function* passes(model, image) {
-    const face = yield* detect(model, image.data);
-    const points = lobes(face, image);
+  function* mirror(model, image, face, points) {
     if (!points.length) return [];
     const flipped = new Uint8ClampedArray(image.data.length);
     const src = new Uint32Array(image.data.buffer, image.data.byteOffset, size * size);
@@ -304,7 +305,10 @@
     }
     yield;
     const reverseFace = yield* detect(model, flipped);
-    const reverse = lobes(reverseFace, { ...image, data:flipped });
+    // The reflected crop has the opposite margin in the full photo. For a
+    // crop centered on a face this need not equal the original left margin.
+    const reverse = lobes(reverseFace, { ...image, data:flipped,
+      x:image.width - image.x - size/image.s });
     let {faceWidth, roll, yaw} = points[0];
     for (const point of points) {
       const match = reverse.find(p => p.side === -point.side && Math.hypot(
@@ -322,9 +326,47 @@
     return points;
   }
 
-  // The Node test API can consume both passes synchronously.
-  function estimate(model, image) {
-    const work = passes(model, image);
+  function bounds(face, image) {
+    return { x:image.x + face.center.x/image.s, y:image.y + face.center.y/image.s,
+      width:face.width/image.s };
+  }
+
+  function* passes(model, image, refocus) {
+    const face = yield* detect(model, image.data);
+    if (!face) return [];
+    const points = lobes(face, image);
+    // A few detector pixels can span the whole lobe on a small face. Read
+    // one tighter crop from the preview, never from the 128 px model input.
+    // Mirror only after choosing a scale, so this costs one extra detection.
+    if (refocus && face.width < 28) {
+      const coarse = bounds(face, image);
+      const side = 3.25 * coarse.width;
+      const origin = (center, limit) => side >= limit ? (limit - side)/2 :
+        Math.max(0, Math.min(limit - side, center - side/2));
+      yield;
+      const crop = refocus({side, x:origin(coarse.x, image.width), y:origin(coarse.y, image.height)});
+      const detail = yield* detect(model, crop.data);
+      if (detail && detail.score >= 0.72) {
+        const fine = bounds(detail, crop);
+        // A second person in the crop must not take over the first face.
+        if (fine.width >= coarse.width * 0.65 && fine.width <= coarse.width * 1.4 &&
+            Math.hypot(fine.x - coarse.x, fine.y - coarse.y) <= coarse.width * 0.28) {
+          const refined = lobes(detail, crop).filter(p => !points.length || points.some(q =>
+            p.side === q.side && Math.hypot((p.x-q.x)*image.width, (p.y-q.y)*image.height)
+              <= coarse.width * 0.14));
+          if (refined.length && refined.length >= points.length) {
+            return yield* mirror(model, crop, detail, refined);
+          }
+        }
+      }
+    }
+    return yield* mirror(model, image, face, points);
+  }
+
+  // The Node test API can consume the generator synchronously. The optional
+  // callback supplies a higher-resolution crop in the same photo coordinates.
+  function estimate(model, image, refocus) {
+    const work = passes(model, image, refocus);
     let step;
     do { step = work.next(); } while (!step.done);
     return step.value;
@@ -339,7 +381,7 @@
       await new Promise(resolve => setTimeout(resolve, 0));
       const image = frame(canvas, scale);
       // Keep taps and scrolling responsive during CPU inference on phones.
-      const work = passes(model, image);
+      const work = passes(model, image, crop => frame(canvas, scale, crop));
       let start = Date.now(), step;
       while (!(step = work.next()).done) {
         if (Date.now() - start >= 12) {

@@ -15,6 +15,7 @@ const publicFiles = [
   'studio/hit.js',
   'studio/fit.js',
   'studio/old-model.js',
+  'studio/drop-model.js',
   'studio/segment.js',
   'studio/assets/segmentation/worker.js',
   'studio/assets/segmentation/ort.wasm.bundle.min.js',

@@ -67,13 +67,31 @@
     const { x, y, width, height, data } = crop;
     const step = dy * width + dx;
     const inside = (u, v) => u >= 0 && u < width && v >= 0 && v < height;
-    function donor(u, v) {
+    function indexAt(u, v) {
       u += x;
       v += y;
       if (u < 0 || v < 0 || u >= base.width || v >= base.height) return -1;
       return (v * base.width + u) * 4;
     }
     const src = base.data;
+    // JPEG chroma can extend beyond the metal into almost black hair. A
+    // red fringe on both sides would be interpolated across the entire
+    // pendant. Look for a neutral neighbor without widening the edit.
+    function donor(u, v, direction) {
+      const i = indexAt(u, v);
+      if (i < 0 || crop.repairedPixels < 100 || src[i + 1] > 12 || src[i + 2] > 12 ||
+          src[i] > 65 || src[i] < Math.max(src[i + 1], src[i + 2]) + 6) return i;
+      for (let k = 1; k <= 4; k++) {
+        u += direction * dx;
+        v += direction * dy;
+        if (inside(u, v) && data[v * width + u]) break;
+        const j = indexAt(u, v);
+        if (j < 0 || Math.abs(src[j + 1] - src[i + 1]) > 7 ||
+            Math.abs(src[j + 2] - src[i + 2]) > 7 || src[j] > src[i] + 6) break;
+        if (src[j] <= src[i] - 6 && src[j] <= src[j + 1] + 5) return j;
+      }
+      return i;
+    }
     for (let v = 0; v < height; v++) {
       for (let u = 0; u < width; u++) {
         const start = v * width + u;
@@ -82,8 +100,8 @@
         while (inside(u + length * dx, v + length * dy) && data[start + length * step]) {
           length++;
         }
-        let a = donor(u - dx, v - dy);
-        let b = donor(u + length * dx, v + length * dy);
+        let a = donor(u - dx, v - dy, -1);
+        let b = donor(u + length * dx, v + length * dy, 1);
         if (a < 0 && b < 0) continue;
         const oneSided = a < 0 || b < 0;
         if (a < 0) a = b;

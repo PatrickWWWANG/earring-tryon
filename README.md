@@ -20,7 +20,7 @@ Open [the editor](http://127.0.0.1:8080/). Local development needs no build step
 
 ### Local models
 
-The editor uses face landmarks for placement, a small classifier and visual cues for old jewelry, and U²-NetP for difficult cutouts. The first complex cutout loads about 20 MB of model and runtime files from this site. It requires a browser with module workers and WebAssembly SIMD. A timeout or a weak result leaves the manual editor available. No photo or face crop is sent to an inference service. See the [processing details](./DESIGN.md#images-and-placement) and [model notices](./studio/assets/segmentation/NOTICE.txt).
+The editor refines small faces with a closer crop and uses facial landmarks to estimate placement. Two lightweight classifiers help detect dark studs and dangling gold earrings. The cutout editor uses U²-NetP for complex backgrounds. The first complex cutout loads about 20 MB of model and runtime files from this site. It requires a browser with module workers and WebAssembly SIMD. A timeout or a weak result leaves the manual editor available. No photo or face crop is sent to an inference service. See the [processing details](./DESIGN.md#images-and-placement) and [model notices](./studio/assets/segmentation/NOTICE.txt).
 
 ### Moving and zooming
 
@@ -52,7 +52,7 @@ For direct upload, run `node tools/build.cjs` and zip the **contents** of `dist/
 
 ## Tests
 
-Run the JavaScript tests with Node.js 22 or later.
+Run the JavaScript tests with Node.js 22 or later. The [drop tests](./tests/drops.test.cjs) cover small faces, broken links, muted gold, bare skin and objects away from the ear using generated pixels.
 
 ```sh
 node --test tests/*.test.cjs

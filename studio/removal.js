@@ -283,7 +283,137 @@
     return accepted.length===1 ? accepted[0] : null;
   }
 
-  function inspect(view,model) {
+  // A matte gold core excludes bright reflections, shaded clasps and JPEG
+  // edges. Recover these only in the immediate vicinity of a verified drop.
+  // Work from the unbridged pixels so genuine openings keep their hair color.
+  function outlineDrop(view,piece,joint) {
+    const {data,w,h,unit}=view;
+    const bits=new Uint8Array(w*h);
+    const {pixels,top}=piece;
+    for (const p of pixels) bits[p]=1;
+    const directions=[1,-1,w,-w,1+w,1-w,w-1,-w-1];
+    const reaches=Math.max(2,Math.min(8,Math.round(.017*unit)));
+    const queue=pixels.slice();
+    let start=0;
+    for (let pass=0;pass<reaches && start<queue.length;pass++) {
+      const end=queue.length;
+      for (;start<end;start++) {
+        const p=queue[start];
+        for (const d of directions) {
+          const q=p+d;
+          if (q<w || q>=bits.length-w || bits[q] || q%w===0 || q%w===w-1) continue;
+          const k=q*3,r=data[k],g=data[k+1],b=data[k+2];
+          const lower=Math.floor(q/w)>=top+joint-1;
+          const reflection=g>85 && r>=g-6 && r-g<32 && b>g*.38;
+          if (!lower && !reflection && pass>=Math.max(1,Math.round(unit*.009))) continue;
+          const gold=g>78 && r>110 && r>b+29 && g-b>Math.max(15,(r-g)*.57);
+          const glint=g>134 && r>=g-10 && b<g+14 && (lower || r-g<35);
+          const shaded=lower && g>48 && r>=g && r>b+15 && g>b+6;
+          if (!gold && !glint && !shaded && !reflection) continue;
+          bits[q]=1;
+          queue.push(q);
+        }
+      }
+    }
+    // Recover the final blended fringe without adding a constant halo.
+    // A sharp silhouette against plain skin already has a clean boundary.
+    for (let pass=0;pass<3;pass++) {
+      const end=queue.length;
+      for (let i=0;i<end;i++) {
+        const p=queue[i];
+        const col=p%w;
+        if (col<2 || col>=w-2 || p<2*w || p>=bits.length-2*w) continue;
+        for (const d of directions) {
+          const q=p+d,t=q+d;
+          if (bits[q] || bits[t]) continue;
+          const delta=data[3*q+1]-data[3*t+1];
+          const red=data[3*q]-data[3*t];
+          const lower=Math.floor(q/w)>=top+joint;
+          // Chroma bleed can leave red in the black hair even when the
+          // green channel has already fallen to zero.
+          const bleed=data[3*q+1]<28 && data[3*q+2]<19 && red>10 && data[3*t]<18;
+          if (bleed || delta>=(lower ? 8:16) || red>=(lower ? 14:22) && delta>=2) {
+            bits[q]=1;
+            queue.push(q);
+          }
+        }
+      }
+    }
+    // Remove tiny gaps inside a reflective top or clasp. Deliberately
+    // leave larger negative space in the pendant intact.
+    visit(bits,w,h,0,hole=>{
+      if (hole.length<=Math.max(4,unit*unit*.00013)) {
+        for (const p of hole) bits[p]=1;
+      }
+    });
+    return bits;
+  }
+
+  // The strongest gold patch can be the pendant, several centimeters
+  // below the stud. Form proposals from the whole silhouette before
+  // deciding if it belongs at the lobe. A bridge is for grouping only.
+  function hangingGold(view,model,compressed=false) {
+    if (!model) return null;
+    const {unit,w,h,data,px,py}=view;
+    const core=new Uint8Array(w*h);
+    for (let i=0,k=0;i<core.length;i++,k+=3) {
+      const r=data[k],g=data[k+1],b=data[k+2];
+      // JPEG subsampling removes much of the yellow from very thin
+      // objects. On a small face also try a brighter, less saturated core.
+      if (compressed ? r>129 && g>96 && r>g && g-b>=Math.max(18,(r-g)*.72)
+        : r>=120 && g>=83 && r-g>3 && g-b>=Math.max(40,(r-g)*.80)) core[i]=1;
+    }
+    const bridge=compressed ? Math.max(2,Math.round(unit*.018)) : Math.max(1,Math.round(unit*.011));
+    const groups=morph(core,w,h,bridge,true);
+    const accepted=[];
+    visit(groups,w,h,1,(pixels,l,t,r,b)=>{
+      const left=l+bridge,top=t+bridge,right=r-bridge,bottom=b-bridge;
+      const width=right-left+1,height=bottom-top+1;
+      if (width<unit*.027 || width>unit*.21 || height<unit*.13 || height>unit*.55 ||
+          height<width*1.45 || height>width*10 ||
+          Math.abs((left+right+1)/2-px)>unit*.135 ||
+          top<py-unit*.14 || top>py+unit*.105) return;
+      const rows=new Uint16Array(height), points=[];
+      for (const p of pixels) {
+        if (!core[p]) continue;
+        points.push(p);
+        rows[Math.floor(p/w)-top]++;
+      }
+      if (points.length<width*height*.13 || points.length<unit*unit*.0014) return;
+      // Find a narrow joint between a substantial upper fastening and a
+      // lower pendant. This also rejects a single highlight or lock of hair.
+      let joint=0, best=0;
+      const start=Math.max(3,Math.round(.032*unit));
+      const end=Math.min(height*.52,unit*.155);
+      for (let j=start;j<end;j++) {
+        const upper=Math.max(...rows.subarray(0,j));
+        const lower=Math.max(...rows.subarray(j+1));
+        const neck=(rows[j-1]+2*rows[j]+rows[j+1])/4;
+        const score=Math.min(upper,lower)-neck*1.65;
+        if (upper<unit*.022 || lower<unit*.024 || score<=best || neck>upper*.5) continue;
+        best=score;
+        joint=j;
+      }
+      if (!joint) return;
+      let x=0,y=0,n=0;
+      for (const p of points) {
+        const row=Math.floor(p/w);
+        if (row>=top+joint) continue;
+        x+=p%w+.5; y+=row+.5; n++;
+      }
+      if (n<unit*unit*.00045 || Math.hypot(x/n-px,y/n-py)>unit*.13) return;
+      const piece={pixels:points,left,top,right,bottom};
+      if (model.score(view,piece)<model.threshold) return;
+      const pin={x:view.x+x/n*view.step,y:view.y+y/n*view.step};
+      accepted.push({view,bits:outlineDrop(view,piece,joint),pin});
+    });
+    return accepted.length===1 ? accepted[0] : null;
+  }
+
+  function inspect(view,model,drops) {
+    const pendant=hangingGold(view,drops) ||
+      view.unit<285 && hangingGold(view,drops,true);
+    if (pendant) return pendant;
     const {w,h,unit}=view;
     const pieces=candidates(view).sort((a,b)=>b.score-a.score);
     const first=pieces.find(piece=>piece.seed) || classifyStud(view,model);
@@ -316,14 +446,14 @@
     return {view,bits,pin:fastening(first,view)};
   }
 
-  function run(base,points,faceWidth,model) {
+  function run(base,points,faceWidth,model,drops) {
     if (!base || !base.data || base.data.length!==base.width*base.height*4 ||
         !Array.isArray(points) || !points.length || points.length>2 ||
         !Number.isFinite(faceWidth) || faceWidth<72 || faceWidth>Math.max(base.width,base.height)*1.3) return null;
     const parts=points.map(point=>{
       if (!point || !(point.x>=0 && point.x<base.width && point.y>=0 && point.y<base.height)) return null;
       const view=windowAt(base,point,faceWidth);
-      return view.w>=5 && view.h>=5 ? inspect(view,model) : null;
+      return view.w>=5 && view.h>=5 ? inspect(view,model,drops) : null;
     });
     if (!parts.some(Boolean)) return null;
     let x=base.width,y=base.height,right=0,bottom=0;
@@ -353,9 +483,10 @@
     return {mask:{x,y,width,height,data},pins:parts.map(part=>part?.pin || null)};
   }
 
-  let network=root.TryOldModel;
-  const detect=(base,points,faceWidth)=>run(base,points,faceWidth,network);
+  let network=root.TryOldModel,dropModel=root.TryDropModel;
+  const detect=(base,points,faceWidth)=>run(base,points,faceWidth,network,dropModel);
   if (typeof module==='object' && module.exports) {
+    dropModel=require('./drop-model.js');
     // The training tool uses the exact production feature extractor.
     if (require('node:fs').existsSync(__dirname+'/old-model.js')) network=require('./old-model.js');
     module.exports={detect, baseline:(base,points,width)=>run(base,points,width,null),

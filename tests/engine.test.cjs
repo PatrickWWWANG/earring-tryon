@@ -311,3 +311,16 @@ test('large repairs borrow subtle texture without copying the old object or touc
   assert.ok(values.size>1);
   assert.equal(verify(image,output,output.allowed).changedOutside,0);
 });
+
+test('A red JPEG fringe on dark hair does not spread through the repaired drop', () => {
+  const hair = [5, 3, 2, 255], fringe = [28, 3, 1, 255];
+  const base = raster(32, 48, hair);
+  for (let y = 6; y < 42; y++) for (let x = 8; x < 24; x++) {
+    const inside = x >= 10 && x < 22 && y >= 8 && y < 40;
+    base.data.set(inside ? gold : fringe, 4 * (y * base.width + x));
+  }
+  const result = render(base, [], stroke(10, 8, 12, 32));
+  assert.deepEqual(pixel(result, 16, 24), hair);
+  assert.deepEqual(pixel(result, 9, 24), fringe);
+  assert.equal(verify(base, result, result.allowed).changedOutside, 0);
+});

@@ -895,7 +895,7 @@
       if (snap) {
         for (const [i,point] of (result.pins || []).entries()) {
           if (point && state.items[i] && inBounds(point) &&
-              Math.hypot(point.x-points[i].x,point.y-points[i].y)<width*.09) state.items[i].point={...state.items[i].point,...point};
+              Math.hypot(point.x-points[i].x,point.y-points[i].y)<=width*.13) state.items[i].point={...state.items[i].point,...point};
         }
       }
       return true;
