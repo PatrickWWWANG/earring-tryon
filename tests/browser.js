@@ -2,7 +2,9 @@
 
 // Run through the real controls over local HTTP. No private test photos are needed.
 const frame = document.querySelector('iframe');
-if (new URLSearchParams(location.search).has('dist')) frame.src='../dist/index.html';
+// Assign the target once. WebKit can fire the parent load event during
+// the transition from a source page to its built counterpart.
+frame.src=new URLSearchParams(location.search).has('dist') ? '../dist/index.html' : '../index.html';
 const heading = document.querySelector('h1');
 const get = id => frame.contentDocument.getElementById(id);
 const idle = () => get('busy').hidden;
@@ -667,6 +669,7 @@ async function run() {
 
 window.addEventListener('load', async () => {
   try {
+    await waitFor(()=>frame.contentWindow.TryCutout && get('flow'),'editor scripts');
     await jpegCatalog();
     await run();
     document.body.dataset.status = 'pass';

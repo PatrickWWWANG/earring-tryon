@@ -2,6 +2,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { estimate, shape, finish, appearance } = require('../studio/fit.js');
+const { preview } = require('../studio/engine.js');
 
 function picture(w, h, paint) {
   const data = new Uint8ClampedArray(4*w*h);
@@ -161,4 +162,61 @@ test('Side lighting follows the scene when a piece is mirrored',()=>{
   assert.ok(a.data[index(13)]<a.data[index(67)]);
   assert.ok(b.data[index(13)]>b.data[index(67)]);
   assert.deepEqual(scene.data,photo);
+});
+
+const rgb=(im,x,y)=>Array.from(im.data.subarray(4*(y*im.width+x),4*(y*im.width+x)+3));
+
+test('Silver, pearl and stone surfaces pick up broad light without painting over holes',()=>{
+  const scene=background(x=>gray(x<point.x ? 55 : 205));
+  const portrait=scene.data.slice();
+  for (const color of [[186,186,186],[211,201,194],[16,128,84]]) {
+    const image=picture(16,72,x=>x===6 ? [251,161,25,0] : [...color,x===0 ? 90 : 255]);
+    const original=image.data.slice();
+    const adapt=mirror=>{
+      const pose={...point,mirror}, piece={...drop,image};
+      return appearance(image,finish(scene,pose,piece,estimate(scene,pose,piece)));
+    };
+    const forward=adapt(false), flipped=adapt(true);
+    assert.ok(rgb(forward,14,36)[1] > rgb(forward,1,36)[1]);
+    assert.deepEqual(rgb(forward,14,36),rgb(flipped,1,36));
+    assert.ok(rgb(forward,8,4)[1] < rgb(forward,8,14)[1]);
+    assert.deepEqual(rgb(forward,6,36),[251,161,25]);
+    for (let k=3;k<original.length;k+=4) assert.equal(forward.data[k],original[k]);
+    assert.deepEqual(image.data,original);
+  }
+  assert.deepEqual(scene.data,portrait);
+});
+
+test('Only small groups of warm or cool lights contribute a bounded secondary cast',()=>{
+  const amber=[252,158,28], blue=[28,158,252], skin=[175,102,74];
+  const cast=(color,width)=>estimate(background(x=>x<width ? color : skin),point,silver).warmth;
+  assert.ok(cast(amber,3)>0 && cast(amber,3)<=7);
+  assert.equal(cast(amber,3),-cast(blue,3));
+  assert.equal(cast(amber,47),0);
+  assert.equal(cast([245,204,175],3),0);
+  assert.equal(cast(amber,0),0);
+});
+
+test('Reflected light on the lower drop favors neutral references over skin',()=>{
+  const lower=color=>{
+    const scene=background((x,y)=>y>80 ? color : gray(158));
+    return appearance(drop.image,finish(scene,point,drop,neutral));
+  };
+  const warm=lower([217,197,176]), cool=lower([176,197,217]), skin=lower([237,198,172]);
+  const cast=(piece,y)=>rgb(piece,8,y)[0]-rgb(piece,8,y)[2];
+  assert.ok(cast(warm,65)>cast(warm,6));
+  assert.ok(cast(cool,65)<cast(cool,6));
+  assert.equal(cast(skin,65),0);
+});
+
+test('Automatic exposure retains pearl highlights and saturated facet hue after slider gains',()=>{
+  const image=picture(24,24,x=>x<16 ? gray(145) : x<20 ? gray(219) : x<23 ? gray(247) : [24,141,94]);
+  const scene=background([235,215,195]), design={...silver,image};
+  const fit=estimate(scene,point,design);
+  assert.ok(fit.light>100 && fit.warmth>0);
+  const adjusted=appearance(image,finish(scene,point,design,fit));
+  const result=preview({image:adjusted,brightness:fit.light/100,warmth:fit.warmth},1);
+  const mid=rgb(result,18,0), peak=rgb(result,21,0), gem=rgb(result,23,0);
+  assert.ok(peak[0]<255 && peak[0]>mid[0] && peak[0]>peak[2]);
+  assert.ok(Math.abs(gem[2]/gem[1]-94/141)<.02);
 });

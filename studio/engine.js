@@ -296,9 +296,73 @@
     color[0]+=r*scale; color[1]+=g*scale; color[2]+=b*scale;
   }
 
+  // A wide stud can cover the entire underside of the lobe. At a steep
+  // profile the two exposed boundaries are on different sides of the pin.
+  // Locate these contacts by walking around the occluder itself. Require a
+  // coherent skin arc above and dark hair below, not just a warm pixel.
+  function profileRim(base,crop,pin,span,top) {
+    if (!pin || span<20 || pin.y-top<span*.19 || pin.y-top>span*.7) return;
+    const samples=[];
+    for (let i=0;i<96;i++) {
+      const u=Math.cos(i*Math.PI/48), v=Math.sin(i*Math.PI/48);
+      let hit=null;
+      for (let r=1;r<span*.76;r++) {
+        const x=Math.floor(pin.x+r*u),y=Math.floor(pin.y+r*v);
+        if (maskAt(crop,x,y)) continue;
+        if (r<span*.16) break;
+        const offset=Math.max(2,span*.035);
+        const a=Math.floor(pin.x+(r+offset)*u),b=Math.floor(pin.y+(r+offset)*v);
+        if (a<0 || a>=base.width || b<0 || b>=base.height || maskAt(crop,a,b)) break;
+        const k=(a+b*base.width)*4,red=base.data[k],g=base.data[k+1],blue=base.data[k+2];
+        hit={x:x+.5,y:y+.5,light:(2*red+g+blue)/4,skin:red>g+8 && red>blue+18};
+        break;
+      }
+      samples.push(hit);
+    }
+    const above=samples.slice(65,80).filter(p=>p?.skin);
+    const below=samples.slice(13,36).filter(p=>p && p.light<60);
+    if (above.length<10 || below.length<14) return;
+    const mean=group=>group.reduce((n,p)=>n+p.light,0)/group.length;
+    const high=mean(above),low=mean(below);
+    if (high<68 || low>high*.35) return;
+    const isSkin=p=>p && p.skin && p.light>high*.56;
+    function contact(direction) {
+      let skin=0;
+      for (let i=0;i<43;i++) {
+        const pos=72+direction*i;
+        const p=samples[(pos+96)%96];
+        if (isSkin(p)) { skin++; continue; }
+        if (skin<7 || !p || isSkin(samples[(pos+direction+96)%96])) continue;
+        const next=samples[(pos+2*direction+96)%96];
+        if (next && next.light<high*.48) return p;
+      }
+    }
+    const a=contact(-1),b=contact(1);
+    if (!a || !b || pin.x-a.x<span*.13 || b.x-pin.x<span*.13 ||
+        Math.min(a.y,b.y)>pin.y-span*.18 || Math.max(a.y,b.y)<pin.y+span*.04 ||
+        Math.abs(a.y-b.y)<(b.x-a.x)*.58) return;
+    const depth=pin.y+Math.min(span*.11,(b.x-a.x)*.17);
+    const center=pin.x+Math.sign(a.y-b.y)*(a.x-b.x)*.13;
+    const curve=x=>{
+      const end=x<center?a:b;
+      const t=Math.min(1.35,Math.max(0,(x-center)/(end.x-center)));
+      const rim=Math.min(pin.y+span*.07,end.y);
+      // At the inner contact the boundary turns downward into the jaw.
+      // Continue that surface instead of cutting a notch into the cheek.
+      const turn=end.y>pin.y ? Math.max(0,t-.82) : 0;
+      return depth+(rim-depth)*t*t+span*.89*turn*turn;
+    };
+    return {a:{high,low,blur:1.5},b:{high,low,blur:1.5},curve};
+  }
+
   function restoreLobe(base,crop,pixels,left,right,top,pin) {
     const span=right-left+1;
     if (span<10 || span>320) return;
+    const profile=profileRim(base,crop,pin,span,top);
+    if (profile) {
+      paintRim(base,crop,pixels,left,right,top,profile.a,profile.b,profile.curve,true);
+      return;
+    }
     const inset=Math.floor(span*.16);
     const a=edgeRun(base,crop,left+inset,-1,top,span);
     const b=edgeRun(base,crop,right-inset,1,top,span);
@@ -324,6 +388,11 @@
       const arc=rounded ? bump*(.6+.4*Math.max(0,bump)) : bump;
       return a.y+(b.y-a.y)*t+arc*sag;
     };
+    paintRim(base,crop,pixels,left,right,top,a,b,curve,rounded);
+  }
+
+  function paintRim(base,crop,pixels,left,right,top,a,b,curve,rounded) {
+    const span=right-left+1;
     const middle=curve((left+right+1)*.5);
     if (middle<top+span*.04 || middle>top+span*1.12) return;
     // A pendant may be much wider than its stud, or a Restore stroke
@@ -425,9 +494,76 @@
         const pin=crop.pins.find(p=>p.x>=low && p.x<high+1 &&
           maskAt(crop,Math.floor(p.x),Math.floor(p.y)));
         restoreLobe(base,crop,pixels,low,high,crop.y+top,pin);
+        if (pin && x-left>=22) restoreTexture(base,crop,pixels,left,x,top,pin);
         left=-1; top=height;
       }
     }
+  }
+
+  // Interpolation alone leaves a smooth arc across a textured background
+  // or a flat shadow where a large pendant covered hair. Match small
+  // translated patches against the original pixels just outside the hole.
+  // Restrict broad repairs to dark strands, preserving the reconstructed
+  // rim and skin. A poor match keeps the directional interpolation.
+  function restoreTexture(base,crop,pixels,left,right,top,pin) {
+    const span=right-left, {width:w,height:h,data}=crop;
+    let end=top,count=0;
+    for (let v=top;v<h;v++) for (let u=left;u<right;u++) {
+      if (data[v*w+u]) { end=v;count++; }
+    }
+    if (end-top<span*.85 || count<650 || count>260000) return;
+    const wire=count<span*(end-top)*.31;
+    const step=Math.max(3,Math.round(span/(wire?29:10)),Math.ceil(Math.sqrt(count/440)));
+    const src=base.data, radius=step*2, stride=base.width;
+    const out=pixels.slice();
+    const start=Math.max(top,Math.ceil(pin.y-crop.y+span*(wire ? .14 : .24)));
+    const probes=[];
+    for (let j=-2;j<=2;j++) for (let i=-2;i<=2;i++) probes.push([i*step,j*step]);
+    for (let v=start;v<=end;v+=step) for (let u=left;u<right;u+=step) {
+      const p=u+w*v, x=crop.x+u, y=crop.y+v;
+      if (!data[p] || (!wire && pixels[4*p+1]>42)) continue;
+      const points=[];
+      for (const [i,j] of probes) {
+        if (x+i<0 || y+j<0 || x+i>=stride || y+j>=base.height) continue;
+        const k=i+j*stride;
+        const inside=maskAt(crop,x+i,y+j);
+        const a=inside ? pixels : src;
+        const b=4*(inside ? p+i+j*w : x+y*stride+k);
+        points.push({i,j,k:4*k,r:a[b],g:a[b+1],b:a[b+2],weight:inside ? .22:1});
+      }
+      let best=points.length*(wire?27:13),offset=0;
+      const pitch=wire?step:Math.max(2,Math.floor(step*.72));
+      for (let dy=-7*pitch;dy<=7*pitch;dy+=pitch) {
+        const py=y+dy;
+        if (py<radius || py>=base.height-radius) continue;
+        for (let dx=-11*pitch;dx<=11*pitch;dx+=pitch) {
+          const px=x+dx;
+          if (px<radius || px>=stride-radius || maskAt(crop,px,py)) continue;
+          const k=4*(px+py*stride);
+          let cost=(Math.abs(dx)+Math.abs(dy))*.65;
+          for (let i=0;i<points.length && cost<best;i++) {
+            const {k:q,r,g,b,weight}=points[i];
+            if (maskAt(crop,px+points[i].i,py+points[i].j)) { cost=Infinity;break; }
+            cost+=weight*(Math.abs(r-src[k+q])+2*Math.abs(g-src[k+q+1])+Math.abs(b-src[k+q+2]))*.25;
+          }
+          if (cost<best) { best=cost;offset=dx+dy*stride; }
+        }
+      }
+      if (!offset) continue;
+      for (let j=-step;j<step;j++) for (let i=-step;i<step;i++) {
+        if (v+j<top || v+j>end || u+i<left || u+i>=right) continue;
+        const q=p+i+j*w;
+        if (!data[q]) continue;
+        const k=x+i+(y+j)*stride+offset,b=4*k;
+        if (maskAt(crop,k%stride,Math.floor(k/stride))) continue;
+        const delta=Math.abs(src[b]-pixels[q*4])+Math.abs(src[b+1]-pixels[q*4+1])+
+          Math.abs(src[b+2]-pixels[q*4+2]);
+        const weight=(1-Math.abs(i)/step)*(1-Math.abs(j)/step)*
+          Math.max(0,1-(delta/(wire ? 195:105))**2)*(wire ? .64:1);
+        for (let c=0;c<3;c++) out[q*4+c]+=weight*(src[b+c]-pixels[q*4+c]);
+      }
+    }
+    pixels.set(out);
   }
 
   function inpaint(base, crop) {

@@ -225,8 +225,12 @@
       const factor = state.ppm && item.design.lengthMm
         ? state.ppm * item.design.lengthMm / Math.max(1,image.height-anchorY)
         : length / image.height;
-      return {image:TryFit.appearance(image,item.finish),anchorX,anchorY,scale:factor*item.size/100,widthScale:item.perspective/100,warmth:item.warmth,
+      const layer={image:TryFit.appearance(image,item.finish),anchorX,anchorY,scale:factor*item.size/100,widthScale:item.perspective/100,warmth:item.warmth,
         x:item.point.x, y:item.point.y, angle:item.angle,mirror:item.mirror, brightness:item.light/100};
+      if (item.autoFit && item.design.source) {
+        layer.image=TryFit.hideBack(base,layer,item.point.side);
+      }
+      return layer;
     });
   }
 

@@ -325,6 +325,10 @@
       }
     }
     for (const point of points) Object.assign(point, {faceWidth, roll, yaw});
+    // On a turned face the far-side estimate can land on the cheek. If
+    // reflection confirms only the near ear, do not place an extra earring
+    // or start a repair search on the unconfirmed side.
+    if (confirmed.length===1 && confirmed[0].side*yaw<-.4) return confirmed;
     return requireAgreement ? confirmed : points;
   }
 

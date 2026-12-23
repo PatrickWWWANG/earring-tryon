@@ -15,7 +15,7 @@ Open [the editor](http://127.0.0.1:8080/). Local development needs no build step
 ## Automatic try-on
 
 1. Pick a portrait and a product image in either order. Use an opaque portrait up to 25 megapixels with a visible ear. Use a clear product image with one prominent piece or pair. Transparent PNGs and plain backdrops take the fast path. For complex backgrounds the app can load a local AI model. The product is processed at up to 1,800 pixels on its longest side.
-2. The editor locates the visible lobes, detects and repairs existing jewelry, extracts the new earring and adapts its angle, apparent width, brightness and color temperature to the portrait. A clearly separated pair can supply distinct pieces for each ear. Changing the product reuses the placement and repair. Multi-strand earrings hang close to vertical. The editor adapts the brightness of pale gold to the scene while keeping the source cutout unchanged.
+2. The editor locates the visible lobes, detects and repairs existing jewelry, extracts the new earring and adapts its angle, apparent width, brightness and color temperature to the portrait. A clearly separated pair can supply distinct pieces for each ear. Changing the product reuses the placement and repair. Multi-strand earrings hang close to vertical. Side lighting, color and highlights respond to the portrait while the source cutout stays unchanged. With automatic fitting enabled, a top-fastened hoop can pass behind a visible cheek and a dangling hook can hide its free end.
 3. Hold the original view to compare. Save the verified PNG. In WeChat, try pressing and holding the finished image. Keep the downloaded PNG for exact pixel checks because other apps may re-encode saved or shared images.
 
 ### Local models

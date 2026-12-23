@@ -137,25 +137,140 @@
     return coeff[i] * r + coeff[i + 1] * g + coeff[i + 2] * b + coeff[i + 3];
   }
 
+  // A thin reflective hoop on a similarly colored stone surface can make
+  // the network select the entire opening instead of the rim. Check for a
+  // filled ellipse with a continuous narrow band of contrast around it.
+  function recoverHoop(source, data, support, backing) {
+    const { width:w, height:h, data:src } = source;
+    let n = 0, cx = 0, cy = 0, xx = 0, yy = 0;
+    for (let y = 0, p = 0; y < h; y++) {
+      for (let x = 0; x < w; x++, p++) {
+        if (support[p] < 128) continue;
+        n++; cx += x; cy += y; xx += x*x; yy += y*y;
+      }
+    }
+    if (!n) return false;
+    cx /= n; cy /= n;
+    // For a filled ellipse each variance is one quarter of its squared radius.
+    const rx = 2*Math.sqrt(xx/n-cx*cx), ry = 2*Math.sqrt(yy/n-cy*cy);
+    if (rx < 70 || ry < 70 || rx > 1.45*ry || ry > 1.45*rx || n < Math.PI*rx*ry*.96) return false;
+
+    // Unwrap a narrow annulus into a fixed-size polar grid. The model's
+    // estimated edge sits at radius 256, but neither contour is fixed to it.
+    const rays = 960, depth = 150, start = 180, scale = rays/(2*Math.PI);
+    const contrast = new Uint8Array(rays*depth);
+    const step = Math.max(1, Math.round((rx+ry)/512));
+    for (let j = 0; j < rays; j++) {
+      const dx = rx*Math.cos(j/scale)/256, dy = ry*Math.sin(j/scale)/256;
+      for (let k = 0; k < depth; k++) {
+        const x = Math.round(cx+dx*(k+start)), y = Math.round(cy+dy*(k+start));
+        if (x < step || x >= w-step || y < step || y >= h-step) continue;
+        const i = (y*w+x)*4+1;
+        contrast[j*depth+k] = (1-.65*backing(i-1))*Math.min(100, Math.max(Math.abs(src[i-4*step]-src[i+4*step]),
+          Math.abs(src[i-4*w*step]-src[i+4*w*step])));
+      }
+    }
+    // Find the strongest contiguous strip along each ray. Pool neighboring
+    // directions to avoid following isolated flecks and veins in the backing.
+    const inner = new Float32Array(rays), outer = new Float32Array(rays);
+    let good = 0;
+    for (let j = 0; j < rays; j++) {
+      let run = 0, first = 0, best = 0;
+      for (let k = 0; k < depth; k++) {
+        let energy = 0;
+        for (let d = -3; d <= 3; d++) energy += contrast[((j+d+rays)%rays)*depth+k];
+        const offset = (k+start-256)/60;
+        run += energy/7 - 24 - 10*offset*offset;
+        if (run <= 0) {
+          run = 0; first = k+1;
+        } else if (run > best) {
+          best = run; inner[j] = start+first; outer[j] = start+k;
+        }
+      }
+      const width = outer[j]-inner[j];
+      if (best > 150 && width >= 6 && width <= 72) good++;
+    }
+    if (good < rays*.86) return false;
+
+    // Use a trimmed local mean. This keeps the hinge and thinner post while
+    // rejecting abrupt jumps to a shadow or a nearby marble pattern.
+    const aligned = Math.abs(outer.slice().sort()[rays/2]-256) < 5;
+    for (const radius of [inner, outer]) {
+      const samples = radius.slice(), window = new Float32Array(19);
+      for (let j = 0; j < rays; j++) {
+        for (let d = 0; d < 19; d++) window[d] = samples[(j+d-9+rays)%rays];
+        window.sort();
+        radius[j] = (window[7]+window[8]+window[9]+window[10]+window[11])/5;
+        if (j && Math.abs(radius[j]-radius[j-1]) > 32) return false;
+      }
+    }
+    for (let y = 0, p = 0; y < h; y++) {
+      for (let x = 0; x < w; x++, p++) {
+        const dx = (x-cx)/rx, dy = (y-cy)/ry, radius = 256*Math.sqrt(dx*dx+dy*dy);
+        if (radius < start || radius >= start+depth) {
+          data[4*p+3] = 0;
+          continue;
+        }
+        const t = (Math.atan2(dy,dx)*scale+rays)%rays;
+        const j = Math.floor(t), next = (j+1)%rays, f = t-j;
+        // If the network already traced the outer edge, retain post details
+        // outside a broad rim, including the opening under an extended wire.
+        if (aligned && radius > 240 && inner[j] < 232 && (support[p] < 30 || radius > 260)) continue;
+        const a = radius - inner[j]*(1-f) - inner[next]*f;
+        const b = outer[j]*(1-f) + outer[next]*f - radius;
+        data[4*p+3] = src[4*p+3]*Math.max(0, Math.min(1, Math.min(a,b)-.67));
+      }
+    }
+    return true;
+  }
+
   // Learn two color distributions from confident regions of the prediction.
   // Only opaque input pixels participate. RGB remains available for editing.
   function refineDetails(source, data, support) {
     const {width:w, height:h, data:src} = source;
-    const backdrop = new Uint32Array(4096), foreground = new Uint32Array(4096);
-    // Pool similar shades in a 16 x 16 x 16 RGB histogram.
-    const bin = i => ((src[i] & 240) << 4) | (src[i+1] & 240) | (src[i+2] >> 4);
+    // Reserve finer bins in the shadows. Dark ruby facets and navy fabric
+    // otherwise share the same near-black bin in the 16 x 16 x 16 histogram.
+    const bins = 4096 + 64;
+    const backdrop = new Uint32Array(bins), foreground = new Uint32Array(bins);
+    const texture = new Float32Array(bins);
+    const bin = i => (src[i] | src[i+1] | src[i+2]) < 32
+      ? 4096 + ((src[i] >> 3) << 4) + ((src[i+1] >> 3) << 2) + (src[i+2] >> 3)
+      : ((src[i] & 240) << 4) | (src[i+1] & 240) | (src[i+2] >> 4);
+    // Local contrast at a two-pixel offset distinguishes smooth, glossy
+    // pearl surfaces from a woven backing even when their colors overlap.
+    function contrast(i) {
+      const row = 8*w;
+      if (i < row || i + row >= src.length || i % (4*w) < 8 || i % (4*w) >= 4*w-8) return 0;
+      const g = src[i+1];
+      return (Math.abs(g-src[i-7]) + Math.abs(g-src[i+9]) +
+        Math.abs(g-src[i+1-row]) + Math.abs(g-src[i+1+row])) * .25;
+    }
+    const backingColor = [0,0,0], objectColor = [0,0,0];
     let inside = 0, outside = 0;
     for (let p = 0, i = 0; p < support.length; p++, i += 4) {
       if (src[i+3] !== 255) continue;
       if (support[p] <= 6) {
-        backdrop[bin(i)]++;
+        const k = bin(i);
+        backdrop[k]++;
+        texture[k] += contrast(i);
+        for (let c = 0; c < 3; c++) backingColor[c] += src[i+c];
         outside++;
       } else if (data[i+3] >= 192) {
         foreground[bin(i)]++;
+        for (let c = 0; c < 3; c++) objectColor[c] += src[i+c];
         inside++;
       }
     }
     if (outside < w*h*0.1 || inside < 24) return;
+    // Only try contour recovery when the predicted object mostly shares
+    // colors with the backing. A distinct solid stud should stay solid.
+    let overlap = 0;
+    for (let k = 0; k < bins; k++) overlap += Math.min(backdrop[k]/outside, foreground[k]/inside);
+    const backing = i => {
+      const k = bin(i);
+      return backdrop[k] / (outside*.0001 + backdrop[k] + foreground[k]*outside/inside);
+    };
+    if (overlap > .48 && recoverHoop(source, data, support, backing)) return;
     const common = Math.max(12, outside * 0.0003);
     // Protect shades disproportionately concentrated on the object, e.g.
     // a gemstone that shares its color with a few marks on the fabric.
@@ -174,8 +289,11 @@
         flags[p] = strand;
         if (data[i+3] >= 192) flags[p] |= above | below;
       } else if (backdrop[k] >= common && foreground[k] <= backdrop[k] * 3 * ratio) {
-        flags[p] = background;
-        if (foreground[k] < backdrop[k] * ratio) flags[p] |= backingEdge;
+        const grain = texture[k] / backdrop[k];
+        if (support[p] <= 180 || grain <= 11 || contrast(i) >= grain * .68) {
+          flags[p] = background;
+          if (foreground[k] < backdrop[k] * ratio) flags[p] |= backingEdge;
+        }
       }
       if (support[p] > 6 && backdrop[k] < common * 0.2) flags[p] |= distinct;
       if (data[i+3] >= 192) flags[p] |= attached;
@@ -210,6 +328,7 @@
         if ((flags[p] & candidate) && ((prev | flags[p-1]) & attached)) flags[p] |= attached;
       }
     }
+    const openings = new Uint8Array(w*h);
     for (let y = h-2; y >= 0; y--) {
       let right = -1;
       for (let p = (y+1)*w - 2; p > y*w; p--) {
@@ -235,12 +354,43 @@
           for (let q = p+1; q < right; q++) {
             if ((flags[q-w] & flags[q] & flags[q+w] & background) &&
                 ((flags[q-1] | flags[q+1]) & background)) {
-              data[4*q+3] = 0;
+              openings[q] = 1;
             }
           }
         }
         right = p;
       }
+    }
+    // Require support in both dimensions. Isolated matching facets and
+    // horizontal streaks should not punch holes in a solid gem.
+    for (let y = 2; y < h-2; y++) {
+      for (let p = y*w+2; p < (y+1)*w-2; p++) {
+        if (!(flags[p] & background) || !data[4*p+3]) continue;
+        let count = 0;
+        for (let q = p-2*w; q <= p+2*w; q += w) {
+          count += openings[q-2] + openings[q-1] + openings[q] + openings[q+1] + openings[q+2];
+        }
+        if (count >= 12) data[4*p+3] = 0;
+      }
+    }
+
+    // With silver on saturated fabric, a cast shadow has almost the same
+    // chromaticity as the backing but falls into a different brightness bin.
+    // Protect distinct interior shades (e.g. colored stones in a silver stud).
+    const spread = rgb => Math.max(...rgb)-Math.min(...rgb);
+    const mean = rgb => (rgb[0]+rgb[1]+rgb[2])/3;
+    if (spread(backingColor) <= 32*outside || spread(objectColor) >= mean(objectColor)*.09) return;
+    const light = mean(backingColor);
+    const u = (backingColor[0]-backingColor[1])/light;
+    const v = (backingColor[2]-backingColor[1])/light;
+    for (let p = 0, i = 0; p < flags.length; p++, i += 4) {
+      if (!data[i+3] || src[i+3] !== 255 || (support[p] > 170 && (flags[p] & strand))) continue;
+      const r = src[i], g = src[i+1], b = src[i+2], luma = (r+g+b)/3;
+      if (luma < 6 || luma > light/outside*1.6) continue;
+      const norm = luma*(u*u+v*v);
+      const match = ((r-g)*u+(b-g)*v)/norm;
+      const error = Math.abs((r-g)*v-(b-g)*u)/norm;
+      if (match > .5 && error < .75) data[i+3] *= Math.max(0, 1-(match-.5)/.27);
     }
   }
 

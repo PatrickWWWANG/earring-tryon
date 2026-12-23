@@ -678,7 +678,9 @@
     if (height > width*2.25 && studWidth && capWidth > studWidth*1.3) {
       capWidth = Math.min(capWidth, Math.max(studWidth, .11*height));
     }
-    const targetY = startY + (hoop ? height * 0.16 : width >= height * 0.78 ? height / 2
+    // Favor the post across the top over an off-center hinge that extends
+    // farther down into a thin hoop's opening.
+    const targetY = startY + (hoop ? height * 0.06 : width >= height * 0.78 ? height / 2
       : Math.min(height * 0.3, Math.max(0.5, capWidth / 2)));
     let best = Infinity, anchorX = targetX, anchorY = targetY;
     // Snap the estimate onto the actual jewelry, even for a hollow hoop.

@@ -289,3 +289,84 @@ test('a weak silver setting must attach to a confident blue gem before recovery'
   assert.equal(result.data[(95*width + 160)*4 + 3], 255);
   assert.equal(result.data[(95*width + 50)*4 + 3], 0);
 });
+
+// Deliberately ambiguous saliency maps isolate the refinement step. Each
+// fixture provides both the model's prediction and the true silhouette.
+function refineFixture(draw) {
+  const width = 320, height = 320;
+  const data = new Uint8ClampedArray(width*height*4);
+  const mask = new Float32Array(width*height), truth = new Uint8Array(width*height);
+  for (let y = 0, p = 0; y < height; y++) {
+    for (let x = 0; x < width; x++, p++) {
+      const [color, predicted, actual] = draw(x, y);
+      data.set([...color, 255], p*4);
+      mask[p] = Number(predicted);
+      truth[p] = Number(actual);
+    }
+  }
+  const source = {width, height, data};
+  const result = refine(source, prepare(source), mask);
+  assert.ok(result);
+  let overlap = 0, union = 0;
+  for (let p = 0; p < truth.length; p++) {
+    const visible = result.data[p*4+3] >= 128;
+    if (truth[p] && visible) overlap++;
+    if (truth[p] || visible) union++;
+  }
+  assert.ok(overlap / union > .95, 'IoU ' + (overlap / union).toFixed(4));
+  return require('../studio/cutout.js').analyze(result);
+}
+
+test('recover the rim when the model selects the stone visible inside an offset hoop', () => {
+  for (const [inner, outer, predicted] of [[109,121,110], [88,114,114]]) {
+    const cut = refineFixture((x, y) => {
+      const radius = Math.hypot(x-148, (y-156)*.95);
+      const metal = radius > inner && radius < outer;
+      const grain = 151 + 25*Math.sin(.032*x+.08*y) + 13*Math.cos(.19*x);
+      const v = metal ? 155 + 90*Math.cos(x*1.61+y*1.47) : grain;
+      return [[v+4,v,v-4], radius < predicted, metal];
+    });
+    assert.ok(Math.abs(cut.anchorX-148) < 5);
+    assert.ok(cut.anchorY < 65, 'mount on the rim');
+  }
+});
+
+test('a round prediction with no reflective band must not turn into a hoop', () => {
+  const cut = refineFixture((x, y) => {
+    const inside = Math.hypot(x-164, y-157) < 114;
+    const v = 147 + 14*Math.cos(y*.04) + 5*Math.sin(x*.09);
+    return [[v+4,v,v-4], inside, inside];
+  });
+  assert.ok(Math.abs(cut.anchorY-157) < 2);
+});
+
+test('a smooth pearl survives when its lowlights match the weave of the linen', () => {
+  refineFixture((x, y) => {
+    const radius = Math.hypot(x-160, (y-160)*.74);
+    const pearl = radius < 87;
+    const linen = x%5 === 0 || y%4 === 0 ? 198 : 148;
+    const v = pearl ? (radius > 75 ? 242 : 148) : linen;
+    return [[v+31,v+11,v], pearl, pearl];
+  });
+});
+
+test('distinguish near-black ruby facets from dark blue velvet', () => {
+  refineFixture((x, y) => {
+    const gem = Math.hypot(x-162, (y-151)*.75) < 97;
+    const facet = Math.hypot(x-161, y-141) < 32;
+    const color = facet ? [12,3,3] : [116,12,21];
+    return [gem ? color : [3,4,12], gem, gem];
+  });
+});
+
+test('reject blue shadows on fabric without erasing a blue stone set in silver', () => {
+  const cut = refineFixture((x, y) => {
+    const metal = Math.hypot(x-152, y-165) < 65;
+    const shadow = Math.hypot(x-145, y-159) < 65;
+    const gem = Math.hypot(x-156, y-165) < 11;
+    const color = gem ? [15,32,39] : metal ? [172,170,171] : [8,15,19];
+    const weave = x < 12 ? 19 : 100 + 11*Math.sin(x*.79+y*.84);
+    return [metal || shadow ? color : [weave*.44,weave*.8,weave], metal || shadow, metal];
+  });
+  assert.ok(Math.abs(cut.anchorX-152) < 2 && Math.abs(cut.anchorY-165) < 2);
+});

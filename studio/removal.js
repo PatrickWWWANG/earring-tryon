@@ -8,7 +8,7 @@
     const x = Math.max(0, Math.floor(point.x - faceWidth * 0.19));
     const y = Math.max(0, Math.floor(point.y - faceWidth * 0.165));
     const right = Math.min(base.width, Math.ceil(point.x + faceWidth * 0.19));
-    const bottom = Math.min(base.height, Math.ceil(point.y + faceWidth * 0.56));
+    const bottom = Math.min(base.height, Math.ceil(point.y + faceWidth * 0.82));
     const w = Math.floor((right-x)/step), h = Math.floor((bottom-y)/step);
     const data = new Uint8Array(w*h*3);
     for (let j=0, k=0; j<h; j++) {
@@ -184,7 +184,7 @@
   // A thin chain can break into fragments too small to classify
   // independently. Follow the material between the two endpoints.
   // Reject long empty gaps and wide bands of background color.
-  function chainPixels({w,unit},weak,upper,lower) {
+  function chainPixels({w,unit},weak,upper,lower,minSupport=.5) {
     const gap=lower.top-upper.bottom-1;
     const tip=(part,row)=>{
       let x=0,n=0;
@@ -202,7 +202,7 @@
       if (link.length-start>2*radius) link.length=start;
       if (link.length>start) hits++;
     }
-    if (hits>=gap*.5) return link;
+    if (hits>=gap*minSupport) return link;
     return gap>unit*.04 ? null : [];
   }
 
@@ -436,11 +436,20 @@
     const reach=radius*2+1, directions=[-1,1,-w,-w-1,-w+1];
     const extend=[];
     const lo=Math.max(reach,left-radius-2), hi=Math.min(w-reach-1,right+radius+2);
-    const first=Math.max(reach,top-radius*2-2), last=Math.min(h-reach-1,top+Math.ceil(joint*.57));
+    const first=Math.max(reach,top-radius*2-2), last=Math.min(h-reach-1,top+Math.ceil(joint*.69));
     for (let y=first;y<=last;y++) for (let x=lo;x<=hi;x++) {
       const p=y*w+x;
       if (bits[p]) continue;
       const i=p*3, r=data[i], g=data[i+1], b=data[i+2];
+      // Close single-pixel slits in the stud so a dark tip cannot cut
+      // into the lobe. Across rows require a warm highlight as well.
+      const warm=g-b>18 && g-b>(r-g)*.58;
+      if ((bits[p-1] && bits[p+1]) || (warm &&
+          ((bits[p-w] && bits[p+w]) || (bits[p-w-1] && bits[p+w+1]) ||
+           (bits[p-w+1] && bits[p+w-1])))) {
+        extend.push(p);
+        continue;
+      }
       if (r<39 || g<8 || r-g<12 || g-b<5) continue;
       // Near the hairline a shadow alone is ambiguous. Require a trace
       // of the metal's yellow chroma before editing a dark boundary.
@@ -510,6 +519,9 @@
           const glint=g>134 && r>=g-10 && b<g+14 && (lower || r-g<35);
           const shaded=lower && g>48 && r>=g && r>b+15 && g>b+6;
           if (!gold && !glint && !shaded && !reflection) continue;
+          // Past the first blended pixel, do not grow a pendant across a
+          // warm cheek or neck with a redder hue than the metal.
+          if (lower && pass>=1 && r-g>18 && g-b<Math.min(r-g+3,39)) continue;
           if (!lower && continuousSkin(q,r,g,b)) continue;
           bits[q]=1;
           queue.push(q);
@@ -544,11 +556,48 @@
     // Remove tiny gaps inside a reflective top or clasp. Deliberately
     // leave larger negative space in the pendant intact.
     visit(bits,w,h,0,hole=>{
-      if (hole.length<=Math.max(4,unit*unit*.00013)) {
+      if (hole.length<=Math.max(4,unit*unit*.00024)) {
         for (const p of hole) bits[p]=1;
       }
     });
     return bits;
+  }
+
+  // Large openwork pendants are outside the compact drop model's scale.
+  // Require a compact stud, saturated metal and repeated pairs of bright
+  // rails separated by real dark openings, not just a long warm patch.
+  function openwork(view,piece,joint,core) {
+    const {w,unit,data}=view;
+    const {pixels,left,right,top,bottom}=piece;
+    const height=bottom-top+1;
+    if (height<unit*.28 || right-left<unit*.06) return false;
+    let first=w,last=0,count=0,yellow=0;
+    for (const p of pixels) {
+      if (2*data[p*3+1]-data[p*3]-data[p*3+2]>12) yellow++;
+      if (p>=(top+joint)*w) continue;
+      first=Math.min(first,p%w);
+      last=Math.max(last,p%w);
+      count++;
+    }
+    const diameter=last-first+1;
+    if (yellow<pixels.length*.48 || diameter<joint*.6 || diameter>joint*1.65 ||
+        count<diameter*joint*.4) return false;
+    let open=0;
+    for (let y=top+joint;y<=bottom;y++) {
+      let prev=-1;
+      for (let p=y*w+left;p<=y*w+right;p++) {
+        if (!core[p]) continue;
+        if (prev>=0 && p-prev>=Math.max(3,unit*.012)) {
+          const mid=Math.round((p+prev)/2);
+          if (Math.min(data[p*3+1],data[prev*3+1])-data[mid*3+1]>55) {
+            open++;
+            break;
+          }
+        }
+        prev=p;
+      }
+    }
+    return open>=height*.22;
   }
 
   // The strongest gold patch can be the pendant, several centimeters
@@ -571,7 +620,7 @@
     visit(groups,w,h,1,(pixels,l,t,r,b)=>{
       const left=l+bridge,top=t+bridge,right=r-bridge,bottom=b-bridge;
       const width=right-left+1,height=bottom-top+1;
-      if (width<unit*.027 || width>unit*.21 || height<unit*.13 || height>unit*.55 ||
+      if (width<unit*.027 || width>unit*.25 || height<unit*.13 || height>unit*.80 ||
           height<width*1.45 || height>width*10 ||
           Math.abs((left+right+1)/2-px)>unit*.135 ||
           top<py-unit*.14 || top>py+unit*.105) return;
@@ -605,16 +654,78 @@
       }
       if (n<unit*unit*.00045 || Math.hypot(x/n-px,y/n-py)>unit*.13) return;
       const piece={pixels:points,left,top,right,bottom};
-      if (model.score(view,piece)<model.threshold) return;
+      const known=width<=unit*.21 && height<=unit*.55 && model.score(view,piece)>=model.threshold;
+      if (!known && (compressed || !openwork(view,piece,joint,core))) return;
       const pin={x:view.x+x/n*view.step,y:view.y+y/n*view.step};
       accepted.push({view,bits:outlineDrop(view,piece,joint),pin});
     });
     return accepted.length===1 ? accepted[0] : null;
   }
 
+  // A tiny clasp can be too small to justify removal by itself. Only use
+  // it to search for a second, independently verified object below.
+  function claspCandidate({w,h,unit,px,py},{weak,strong}) {
+    const found=[];
+    visit(weak,w,h,1,(pixels,left,top,right,bottom)=>{
+      const width=right-left+1,height=bottom-top+1;
+      if (width<unit*.017 || width>unit*.06 || height<width*.7 || height>width*1.5 ||
+          pixels.length<Math.max(9,width*height*.58) ||
+          Math.hypot(left+width/2-px,top+height/2-py)>unit*.07) return;
+      let count=0;
+      for (const p of pixels) count+=strong[p];
+      if (count>=Math.max(4,pixels.length*.4)) {
+        found.push({left,top,bottom,width,height,pixels:pixels.slice()});
+      }
+    });
+    return found.length===1 ? found[0] : null;
+  }
+
+  // A pearl under warm light can have a white center but a beige rim.
+  // Retest below the clasp or at the end of an already detected drop.
+  // The more permissive rim still needs a bright core and its own closed
+  // high-contrast boundary. It cannot trigger a repair alone.
+  function pearlBelow(view,first,evidence) {
+    const {w,h,unit,data,px,py}=view;
+    first=first || claspCandidate(view,evidence);
+    if (!first) return null;
+    const {left,top,width,height,bottom,pixels}=first;
+    const integrated=height>unit*.13 && height>width*1.8 && width<unit*.16;
+    let cx=left+width/2,cy=top+height/2;
+    if (integrated) {
+      // Pin the replacement to the narrow hook, above the main stone.
+      let lo=w,hi=0;
+      for (const p of pixels) if (Math.floor(p/w)<top+unit*.025) {
+        lo=Math.min(lo,p%w);
+        hi=Math.max(hi,p%w);
+      }
+      if (hi-lo+1>width*.55 || Math.abs((lo+hi+1)/2-cx)>width*.32) return null;
+      cx=(lo+hi+1)/2;
+      cy=top+unit*.012;
+    } else if (height>unit*.08 || width>unit*.08 || height>width*1.5 ||
+               width>height*1.5 || pixels.length<width*height*.52) return null;
+    if (Math.hypot(px-cx,py-cy)>unit*.1) return null;
+    const weak=new Uint8Array(w*h);
+    for (let p=0;p<weak.length;p++) {
+      const r=data[p*3],g=data[p*3+1],b=data[p*3+2];
+      if (g>=90 && Math.abs(r-g)<=g*.24 && Math.abs(g-b)<=g*.24 && r-b<g*.40) weak[p]=1;
+    }
+    const pearls=candidates(view,{weak,strong:evidence.strong}).filter(part=>
+      (integrated ? part.top>top+unit*.07 && part.top<=bottom+unit*.02 && part.bottom>=bottom-unit*.02
+        : part.top>bottom && part.top-bottom<=unit*.045 && part.width>=width) &&
+      Math.abs(part.left+part.width/2-cx)<Math.min(width*.75,unit*.035) &&
+      part.width>=unit*.03 && part.width<=unit*.11 && part.height<=unit*.13 &&
+      part.height>=part.width*.75 && part.height<part.width*2 &&
+      part.strength>=.2 && part.pixels.length>=part.width*part.height*.55);
+    if (pearls.length!==1) return null;
+    const pearl=pearls[0];
+    const link=pearl.top<=bottom ? [] : chainPixels(view,evidence.weak,first,pearl,.3);
+    if (!link || !link.length && pearl.top-bottom-1>unit*.035) return null;
+    return {pearl:true,parts:[first,{pixels:link,connector:true},pearl],
+      pin:{x:view.x+cx*view.step,y:view.y+cy*view.step}};
+  }
+
   function inspect(view,model,drops) {
-    const pendant=hangingGold(view,drops) ||
-      view.unit<285 && hangingGold(view,drops,true);
+    const pendant=hangingGold(view,drops);
     if (pendant) return pendant;
     const {w,h,unit}=view;
     const evidence=material(view);
@@ -623,6 +734,13 @@
     if (first && pairedHighlights(first,pieces,unit)) return null;
     const pin=first && fastening(first,view);
     let shaped=model && (!pin || pieces.length>1) && shapedJewelry(view,pieces,first,evidence.weak);
+    if (model && (!shaped || shaped.parts.length===1)) {
+      shaped=pearlBelow(view,first,evidence) || shaped;
+    }
+    if (unit<285 && !shaped?.pearl) {
+      const compressed=hangingGold(view,drops,true);
+      if (compressed) return compressed;
+    }
     // A fine wire can occupy less than two pixels. Retry grouping only
     // after the normal pass has failed. Require a complete rim or a
     // clasp, chain and pendant before accepting disconnected fragments.
@@ -634,7 +752,7 @@
     const accepted=shaped ? shaped.parts : [first];
     // Allow a short gap at a clasp. Require independent material and edge
     // evidence for every additional part of a hanging earring.
-    for (const part of retry ? [] : pieces.sort((a,b)=>a.top-b.top)) {
+    for (const part of retry || shaped?.pearl ? [] : pieces.sort((a,b)=>a.top-b.top)) {
       if (accepted.includes(part) || part.top<=accepted[0].top || part.width>unit*0.20 ||
           part.pixels.length<part.width*part.height*.15) continue;
       if (accepted.some(prev=>!prev.connector && part.top>=prev.bottom-unit*0.01 &&
@@ -646,17 +764,28 @@
     for (const part of accepted) for (const p of part.pixels) cells[p]=1;
     // Extend into blended edge pixels only where the color still changes
     // toward the outside. A crisp stud on flat skin needs no extra halo.
-    const bits=cells.slice(), rgb=view.data;
+    let bits=cells;
+    const rgb=view.data;
     const directions=[1,-1,w,-w,1+w,1-w,w-1,-w-1];
-    for (let p=w+1; p<cells.length-w-1; p++) {
-      if (!cells[p]) continue;
-      for (const d of directions) {
-        const q=p+d, out=q+d;
-        if (bits[q] || q%w===0 || q%w===w-1 || cells[out] || out<0 || out>=cells.length) continue;
-        if (Math.max(Math.abs(rgb[q*3]-rgb[out*3]),Math.abs(rgb[q*3+1]-rgb[out*3+1]),
-            Math.abs(rgb[q*3+2]-rgb[out*3+2]))>8) bits[q]=1;
+    // A mixed-light pearl can roll off to skin color over several pixels,
+    // leaving a narrow bright ring and pinholes inside the shaded clasp.
+    const passes=shaped?.pearl ? Math.min(3,Math.max(1,Math.round(unit*.01))) : 1;
+    for (let pass=0;pass<passes;pass++) {
+      const from=bits;
+      bits=from.slice();
+      for (let p=w+1; p<from.length-w-1; p++) {
+        if (!from[p]) continue;
+        for (const d of directions) {
+          const q=p+d, out=q+d;
+          if (bits[q] || q%w===0 || q%w===w-1 || from[out] || out<0 || out>=from.length) continue;
+          if (Math.max(Math.abs(rgb[q*3]-rgb[out*3]),Math.abs(rgb[q*3+1]-rgb[out*3+1]),
+              Math.abs(rgb[q*3+2]-rgb[out*3+2]))>8) bits[q]=1;
+        }
       }
     }
+    if (shaped?.pearl) visit(bits,w,h,0,hole=>{
+      if (hole.length<=passes*passes) for (const p of hole) bits[p]=1;
+    });
     // Never anchor to a lower stone when the clasp was recovered above it.
     const attachment=(accepted[0]===first && pin) || shaped?.pin || null;
     return {view,bits,pin:attachment};
@@ -671,6 +800,12 @@
       const view=windowAt(base,point,faceWidth);
       return view.w>=5 && view.h>=5 ? inspect(view,model,drops) : null;
     });
+    // A narrow hoop can extend far outside the usual pendant window.
+    if (model && hoops) {
+      for (let i=0;i<points.length;i++) {
+        if (!parts[i]) parts[i]=hoops.find(base,points[i],faceWidth);
+      }
+    }
     if (!parts.some(Boolean)) return null;
     let x=base.width,y=base.height,right=0,bottom=0;
     for (const part of parts) {
@@ -700,10 +835,11 @@
     return {mask:{x,y,width,height,data,pins},pins};
   }
 
-  let network=root.TryOldModel,dropModel=root.TryDropModel;
+  let network=root.TryOldModel,dropModel=root.TryDropModel,hoops=root.TryHoop;
   const detect=(base,points,faceWidth)=>run(base,points,faceWidth,network,dropModel);
   if (typeof module==='object' && module.exports) {
     dropModel=require('./drop-model.js');
+    hoops=require('./hoop.js');
     // The training tool uses the exact production feature extractor.
     if (require('node:fs').existsSync(__dirname+'/old-model.js')) network=require('./old-model.js');
     module.exports={detect, baseline:(base,points,width)=>run(base,points,width,null),
