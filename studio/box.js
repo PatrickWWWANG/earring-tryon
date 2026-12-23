@@ -32,24 +32,23 @@ window.TryBox = (() => {
   let active;
   function closet(design,choose) {
     const dialog=$('closetBox'), list=$('savedPieces'), save=$('savePiece');
-    const field=$('pieceName'), fileInput=$('importFile'), link=$('downloadBox');
+    const field=$('pieceName');
     const grant=$('requestPersistence'), storage=navigator.storage;
     const transfers=!!(window.crypto?.subtle && Blob.prototype.arrayBuffer);
-    let ids=[], page=0, busy=false, ready=false, pending=null, url=null, shareFile=null;
+    let ids=[], page=0, busy=false, ready=false, pending=null;
     let granted=false, free=null, low=false;
     const session = {};
     active=session;
     const current=()=>active===session && dialog.open;
+    const transfer=BoxTransfer({current,run,progress,message,size,preview});
     function message(text,warning=false) {
       $('boxMessage').textContent=text;
       $('boxMessage').toggleAttribute('data-warning',warning);
     }
     function resetTransfer() {
-      if (url) URL.revokeObjectURL(url);
-      url=shareFile=pending=null;
-      link.removeAttribute('href');
-      $('backupReady').hidden=$('importReview').hidden=true;
-      fileInput.value='';
+      pending=null;
+      $('importReview').hidden=true;
+      transfer.reset();
     }
     function controls() {
       const locked=busy || !!pending;
@@ -62,7 +61,7 @@ window.TryBox = (() => {
       $('nextPieces').disabled=blocked || (page+1)*pageSize>=ids.length;
       grant.disabled=locked;
       $('confirmImport').disabled=$('cancelImport').disabled=busy || !pending;
-      $('shareBox').disabled=busy;
+      transfer.controls(blocked || !transfers);
       for (const b of list.querySelectorAll('button')) b.disabled=blocked;
       const warning=[];
       if (!transfers) warning.push('此浏览器无法校验备份，请使用支持安全连接的浏览器。');
@@ -154,15 +153,20 @@ window.TryBox = (() => {
       try { await task(); }
       catch (error) {
         if (!current()) return;
-        resetTransfer();
         const reason={
-          BadBackup:'文件格式不支持或内容已损坏。请选择完整的 .eryubox 备份，原收藏未变。',
+          BadBackup:'无法读取备份。请选完整的 .eryubox 文件或原始备份图。',
+          BadPhoto:'备份图无效或已被压缩。请选保存的原始 PNG，或改用 .eryubox 文件。',
+          MixedPhotos:'混入了不同组的备份图。请重新选择同一组的全部原图。',
+          DuplicatePhoto:'备份图有重复。请重新选择整组原图，每张只选一次。',
+          PhotoFailed:'无法生成备份图。请释放一些内存后重试，或使用文件备份。',
+          NotReadableError:'无法读取所选文件，请确认已下载到本机再重试。',
           QuotaExceededError:'本机存储空间不足，操作未完成。请先导出备份并腾出空间。',
           BoxFull:'合并后会超过 '+BoxBackup.LIMIT+' 款，本次未写入。请先备份并整理收藏。',
           BoxChanged:'其他页面更改了首饰盒，已停止操作。请检查最新收藏后重试。'
         }[error?.name];
         if (!ready) list.textContent='本机存储不可用，仍可在当前页面试戴。';
         message(reason || '操作未完成，请检查本机存储权限和剩余空间后重试。',true);
+        $('boxMessage').scrollIntoView({block:'nearest'});
         if (error?.name==='BoxChanged' || error?.name==='BoxFull') {
           page=0;
           try { await refresh(); } catch { /* Keep the original message. */ }
@@ -221,55 +225,21 @@ window.TryBox = (() => {
     }
     $('prevPieces').onclick=()=>turn(-1);
     $('nextPieces').onclick=()=>turn(1);
-    $('exportBox').onclick=()=>run(async()=>{
-      resetTransfer();
-      const {blob,count}=await BoxStore.backup(progress('正在生成备份'));
+    async function preview(file) {
+      const label=file.size>=128*1024**2 ? '文件较大，请留在本页。正在核对收藏' : '正在核对收藏';
+      const plan=await BoxStore.preview(file,progress(label));
       if (!current()) return;
-      const name='eryubox-'+new Date().toISOString().replace(/[:.]/g,'-')+'.eryubox';
-      url=URL.createObjectURL(blob);
-      link.href=url;
-      link.download=name;
-      try {
-        if (navigator.share && navigator.canShare) {
-          const file=new File([blob],name,{type:blob.type});
-          if (navigator.canShare({files:[file]})) shareFile=file;
-        }
-      } catch { /* A browser may support sharing links but not files. */ }
-      $('shareBox').hidden=!shareFile;
-      $('backupReady').hidden=false;
-      message('已生成 '+count+' 款备份（'+size(blob.size)+'）。请确认 .eryubox 文件已保存。若未开始下载，可点下方按钮重试。');
-      link.click();
-    });
-    $('shareBox').onclick=async()=>{
-      if (!shareFile) return;
-      try { await navigator.share({files:[shareFile]}); }
-      catch (error) {
-        if (current() && error.name!=='AbortError') message('无法分享此文件，请尝试下载备份。',true);
+      if (!plan.commit) {
+        message('需新增 '+plan.added+' 款，只剩 '+plan.available+' 个位置。未导入任何耳饰，请先备份并整理收藏。',true);
+        return;
       }
-    };
-    $('importBox').onclick=()=>{
-      message('请选择之前导出的 .eryubox 文件。');
-      fileInput.click();
-    };
-    fileInput.onchange=()=>{
-      const file=fileInput.files[0];
-      if (!file || busy || pending) return;
-      run(async()=>{
-        resetTransfer();
-        const label=file.size>=128*1024**2 ? '文件较大，请留在本页。正在核对收藏' : '正在核对收藏';
-        const plan=await BoxStore.preview(file,progress(label));
-        if (!current()) return;
-        if (!plan.commit) {
-          message('需新增 '+plan.added+' 款，只剩 '+plan.available+' 个位置。未导入任何耳饰，请先备份并整理收藏。',true);
-          return;
-        }
-        if (!plan.added) return message('全部 '+plan.count+' 款已在首饰盒中，无需重复导入。');
-        pending=plan;
-        message('将新增 '+plan.added+' 款（'+size(plan.bytes)+'），跳过 '+(plan.count-plan.added)+' 款重复收藏。原收藏不会被覆盖。');
-        $('importReview').hidden=false;
-        checkStorage();
-      });
-    };
+      if (!plan.added) return message('备份完整，全部 '+plan.count+' 款已在首饰盒中，无需重复导入。');
+      transfer.reset();
+      pending=plan;
+      message('将新增 '+plan.added+' 款（'+size(plan.bytes)+'），跳过 '+(plan.count-plan.added)+' 款重复收藏。原收藏不会被覆盖。');
+      $('importReview').hidden=false;
+      checkStorage();
+    }
     $('cancelImport').onclick=()=>{
       resetTransfer();
       message('已取消导入，原收藏未变。');
@@ -287,10 +257,10 @@ window.TryBox = (() => {
     dialog.onclose=()=>{
       if (dialog.open || active!==session) return;
       active=null;
-      resetTransfer();
+      transfer.dispose();
       list.replaceChildren();
       for (const control of dialog.querySelectorAll('button:not([data-close])')) control.onclick=null;
-      fileInput.onchange=dialog.onclose=null;
+      dialog.onclose=null;
     };
     return run(refresh);
   }

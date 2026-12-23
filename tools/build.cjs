@@ -30,6 +30,8 @@ const publicFiles = [
   'studio/removal.js',
   'studio/audit.js',
   'studio/box-backup.js',
+  'studio/box-photo.js',
+  'studio/box-transfer.js',
   'studio/box-store.js',
   'studio/box.js',
   'studio/assets/vision/blaze_face_short_range.tflite',

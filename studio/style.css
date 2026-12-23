@@ -205,6 +205,21 @@ b { font-weight:600; color:var(--ink) }
 .box-actions:last-child { margin-bottom:0 }
 .box-actions > :is(button,a.primary) { flex:1; min-height:41px; font-size:13px; padding:0 6px; gap:5px }
 .box-actions .outline { background:white }
+#backupReady.on-mobile #downloadBox { background:transparent; color:var(--brass); text-decoration:underline; text-underline-offset:3px }
+#backupReady.on-mobile #shareBox[hidden]+#showBackupPhoto { background:var(--ink); color:#fff; border-color:var(--ink) }
+.box-picker { position:relative; display:flex; flex:1; align-items:center; justify-content:center; gap:5px; min-height:43px; padding:0 6px; white-space:nowrap; overflow:hidden; background:white; border:1px solid #ddd7ce; border-radius:100px; font-weight:500 }
+.box-picker svg { width:16px; height:16px }
+.box-picker:focus-within { outline:2px solid var(--gold); outline-offset:2px }
+.box-picker input { position:absolute; inset:0; width:100%; height:100%; margin:0; opacity:0; font-size:16px; cursor:pointer }
+#importBox[aria-expanded=true],#showBackupPhoto[aria-expanded=true] { background:var(--cream); color:#825421; border-color:var(--gold) }
+#backupAlbum { margin:12px 0 }
+#backupPhoto { display:block; margin:9px auto; max-height:38vh; width:100%; object-fit:contain; -webkit-touch-callout:default }
+#albumPages button,#sharePhoto { min-height:42px; background:white }
+#sharePhoto { width:100%; margin-top:8px }
+#albumPage { font-size:12px; font-variant-numeric:tabular-nums }
+#verifyResult { color:#3a6046; font-size:13px }
+#verifyResult[data-warning] { color:#974628 }
+.box-storage .box-actions :is(button,a.primary) { min-height:43px }
 #savedPieces { font-size:14px; line-height:1.6; color:var(--muted) }
 #savedPieces .line { padding:5px; border-top:1px solid var(--rule); gap:8px }
 #savedPieces button:first-child { text-align:left; overflow-wrap:anywhere; white-space:normal; color:var(--ink) }

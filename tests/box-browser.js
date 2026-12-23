@@ -74,8 +74,12 @@ async function run() {
       urls.set(url, blob);
       return url;
     };
+    let downloads = 0;
     w.document.addEventListener('click', event => {
-      if (event.target.closest('a[download]')) event.preventDefault();
+      if (event.target.closest('a[download]')) {
+        downloads++;
+        event.preventDefault();
+      }
     }, true);
     w.confirm = () => true;
     const design = {...piece(2), source: piece(200).image, editState: {private: 'discard'}};
@@ -91,10 +95,13 @@ async function run() {
       get(id).click();
       await waitFor(idle, id);
     }
-    async function upload(blob) {
-      const input = get('importFile');
+    async function upload(blob, photo = false, verify = false) {
+      const input = get(verify ? 'verifyBoxFile' : photo ? 'backupPhotoFile' : 'importFile');
       const transfer = new w.DataTransfer();
-      transfer.items.add(new w.File([blob], 'box.eryubox', {type: 'application/octet-stream'}));
+      for (const part of [].concat(blob)) {
+        transfer.items.add(new w.File([part], photo ? 'box.png' : 'box.eryubox',
+          {type: photo ? 'image/png' : 'application/octet-stream'}));
+      }
       input.files = transfer.files;
       input.dispatchEvent(new w.Event('change', {bubbles: true}));
       await waitFor(idle, 'reading the backup');
@@ -134,7 +141,11 @@ async function run() {
     check(!canMerge() && (await records()).length === 1, 'Cancelling the merge leaves the box untouched');
     await upload(file);
     await click('confirmImport');
-    check((await records()).length === 2 && row('item-2'), 'Restoring adds just the missing piece');
+    const restored = await records();
+    check(restored.length === 2 && row('item-2'), 'Restoring adds just the missing piece');
+    const pixels = restored.find(item => item.name === design.name).image.data;
+    check(ArrayBuffer.isView(pixels) && pixels.BYTES_PER_ELEMENT === 1 && pixels.join() === design.image.data.join(),
+      'Restored IndexedDB rows store typed pixel arrays without depending on Blob support');
     await upload(file);
     check(!canMerge() && (await records()).length === 2, 'Replaying a backup does not duplicate records');
     row('item-2').querySelector('button').click();
@@ -143,7 +154,71 @@ async function run() {
       chosen.anchorX === design.anchorX && chosen.anchorY === design.anchorY && chosen.ratio === design.ratio &&
       chosen.image.data.join() === design.image.data.join(), 'Restored pixels, anchors, scale and length match');
     await waitFor(() => !get('savedPieces').children.length, 'dialog cleanup');
+
+    // A mobile WebView can open an unusable tab on an automatic download.
+    // Sharing must run in the original tap handler to preserve user activation.
+    let shared;
+    Object.defineProperties(w.navigator, {
+      userAgent: {value: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 MicroMessenger/8.0.50'},
+      canShare: {value: () => true},
+      share: {value: async payload => {
+        shared = payload.files?.[0];
+        throw new w.DOMException('Cancelled', 'AbortError');
+      }}
+    });
     await show();
+    const before = downloads;
+    await click('exportBox');
+    check(downloads === before && !shared && visible('shareBox'),
+      'Mobile export waits for the user to choose how to save');
+    get('shareBox').click();
+    check(shared instanceof w.File && shared.name.endsWith('.eryubox') && shared.size === file.size,
+      'The share tap synchronously submits a backup File');
+    const warning = () => get('boxMessage').hasAttribute('data-warning') && get('boxMessage').textContent.trim();
+    await waitFor(() => idle() && warning(), 'share cancellation');
+    check(['shareBox', 'showBackupPhoto'].every(id => visible(id) && !get(id).disabled),
+      'A cancelled share warns and keeps both retry and photo backup available');
+    await click('showBackupPhoto');
+    const photo = get('backupPhoto');
+    await waitFor(() => photo.complete && photo.naturalWidth, 'backup photo');
+    const png = urls.get(photo.src);
+    check(visible('backupPhoto') && png?.type === 'image/png', 'A local PNG is available to save to the album');
+    await upload(png, true, true);
+    check(get('verifyResult').textContent && !get('verifyResult').hasAttribute('data-warning') && !canMerge(),
+      'The saved PNG matches the export without starting a merge');
+    await upload(await w.BoxBackup.encode([piece(1)]), false, true);
+    check(get('verifyResult').hasAttribute('data-warning') && !canMerge(),
+      'Verification warns when the saved file is a different backup');
+    await click('importBox');
+    check(visible('importFile') && visible('backupPhotoFile'), 'The file and photo inputs are directly tappable');
+    await upload(png, true);
+    check(!warning() && !canMerge() && get('boxMessage').textContent.includes('2') && (await records()).length === 2,
+      'Re-importing the generated photo recognizes both existing pieces');
+    const ordinary = await new Promise(resolve => document.createElement('canvas').toBlob(resolve));
+    await upload(ordinary, true);
+    check(warning() && !canMerge() && (await records()).length === 2,
+      'An unrelated image reports a warning and leaves the collection unchanged');
+
+    const pixelsAndAlpha = new w.Uint8ClampedArray(1200 * 1200 * 4);
+    for (let i = 0; i < pixelsAndAlpha.length; i++) pixelsAndAlpha[i] = i % 256;
+    const large = {...piece(40), image: {width:1200, height:1200, data:pixelsAndAlpha}};
+    const albumFile = await w.BoxBackup.encode([large]);
+    const album = await w.BoxPhoto.prepare(albumFile, 1);
+    const first = await album.render(0), last = await album.render(1);
+    await upload([first, png], true);
+    check(warning() && !canMerge(), 'Mixing images from different backup sets stops the import');
+    await upload([first, first], true);
+    check(warning() && !canMerge(), 'Duplicate pages in a selection are rejected');
+    await upload(last, true);
+    check(!canMerge() && (await records()).length === 2 && get('boxMessage').textContent.includes('1 / 2'),
+      'A partial set waits for the next selection without writing');
+    await upload(first, true);
+    check(canMerge() && (await records()).length === 2, 'Reverse order and one image per tap produce a validated preview');
+    await click('cancelImport');
+    await upload([last, first], true);
+    check(canMerge(), 'The entire photo set can also be selected in one step');
+    await click('cancelImport');
+
     const pair = await w.BoxBackup.encode([piece(3), piece(4)]);
     const damaged = new Uint8Array(await pair.arrayBuffer());
     damaged[damaged.length - 1] ^= 1;

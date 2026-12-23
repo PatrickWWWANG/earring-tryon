@@ -17,6 +17,8 @@
   <script defer src="studio/cutout.js"></script>
   <script defer src="studio/product.js"></script>
   <script defer src="studio/box-backup.js"></script>
+  <script defer src="studio/box-photo.js"></script>
+  <script defer src="studio/box-transfer.js"></script>
   <script defer src="studio/box-store.js"></script>
   <script defer src="studio/box.js"></script>
   <script defer src="studio/placement.js"></script>
@@ -255,14 +257,37 @@
       <p id="boxWarning" role="status"></p>
       <div class="row box-actions">
         <button class="outline" id="exportBox" disabled><i data-icon="download"></i>导出备份</button>
-        <button class="outline" id="importBox" disabled><i data-icon="upload"></i>导入备份</button>
-        <input type="file" id="importFile" aria-label="选择首饰盒备份文件" hidden>
+        <button class="outline" id="importBox" aria-controls="importChoices" aria-expanded="false" disabled><i data-icon="upload"></i>导入备份</button>
       </div>
       <p>备份含耳饰抠图、名称、佩戴点和尺寸，不含试戴人像。文件未加密，请妥善保管。</p>
       <p id="boxMessage" role="status" aria-live="polite"></p>
-      <div class="row box-actions" id="backupReady" hidden>
-        <a id="downloadBox" class="primary" download>下载备份</a>
-        <button class="outline" id="shareBox" hidden>分享或存到文件</button>
+      <div id="importChoices" hidden>
+        <div class="row box-actions">
+          <label class="box-picker"><i data-icon="layers"></i>选备份文件<input type="file" id="importFile"></label>
+          <label class="box-picker"><i data-icon="photo"></i>选备份图<input type="file" id="backupPhotoFile" multiple accept="image/*"></label>
+        </div>
+        <p>请选择 .eryubox 文件或同一组备份图原图。图片可分次选，选齐后再确认导入。</p>
+      </div>
+      <div id="backupReady" hidden>
+        <div class="row box-actions">
+          <button class="primary" id="shareBox" hidden>系统分享</button>
+          <button class="outline" id="showBackupPhoto" aria-expanded="false" aria-controls="backupAlbum"><i data-icon="photo"></i>相册备份</button>
+        </div>
+        <div id="backupAlbum" hidden>
+          <p id="albumHint"></p>
+          <img id="backupPhoto" alt="首饰盒备份图，长按保存原图">
+          <div class="line" id="albumPages" hidden>
+            <button class="outline" id="prevPhoto">上一张</button>
+            <span id="albumPage" aria-live="polite"></span>
+            <button class="outline" id="nextPhoto">下一张</button>
+          </div>
+          <button class="outline" id="sharePhoto" hidden>分享这张原图</button>
+        </div>
+        <div class="row box-actions">
+          <a id="downloadBox" class="primary" download>下载文件</a>
+          <label class="box-picker">核验已存备份<input type="file" id="verifyBoxFile" multiple></label>
+        </div>
+        <p id="verifyResult" role="status"></p>
       </div>
       <div class="row box-actions" id="importReview" hidden>
         <button class="outline" id="cancelImport">取消</button>

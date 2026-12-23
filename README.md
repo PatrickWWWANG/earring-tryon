@@ -43,8 +43,10 @@ Only visible earring pixels and the active automatic or hand-painted repair area
 Save up to 100 named cutouts in the jewelry box. Existing collections carry over at the same origin in the same browser profile. An embedded browser, an external browser and a different domain can each have a separate collection. There is no account or cloud copy.
 
 1. Open the jewelry box. Where supported, request persistent storage to reduce automatic eviction. The browser decides whether to grant it. Clearing site data can still delete the collection. The usage and quota estimates apply to the whole site.
-2. Export the collection on the device and in the browser where the pieces are visible. Check that the `.eryubox` file was saved before clearing any data. A retry link and, on supported devices, a system file share action are available. File handling depends on the host app.
-3. Transfer the file privately. On the destination, import it, review the number of additions and duplicates, then confirm. A matching name, cutout and placement settings count as a duplicate. A different design with the same name stays separate. If the merged collection would exceed 100, no entries are added.
+2. Export where the pieces are visible. On iPhone or in WeChat, tap the system share button if available and choose Save to Files. The original `.eryubox` download remains available. Switching from WeChat to Safari before exporting can show an empty collection.
+3. If file handling is unavailable, use the album option. Long-press and save **every original PNG** in the set. The colored pattern carries your collection. Screenshots, cropping, and image messaging services that recompress photos can destroy the backup.
+4. Before clearing any data, use the verification action to select the saved file or the complete set of images. This compares the saved bytes against the current export without writing to your collection. If verification fails, keep the originals in the jewelry box and try another method.
+5. Transfer the backup privately. On the destination, choose the file or the album option. Images can be selected in batches in any order while the dialog stays open. Review the additions and duplicates, then confirm. A matching name, cutout and placement settings count as a duplicate. A different design with the same name stays separate. If the merged collection would exceed 100, no entries are added.
 
 Backups require HTTPS or localhost. An unencrypted backup holds saved cropped product pixels (including transparent pixels), names, attachment points, scale ratios and optional lengths. Portraits, comparison frames and editing sessions are excluded. Keep the file private. Large collections can take substantial space on a phone.
 
@@ -74,7 +76,7 @@ The [placement tests](./tests/placement.test.cjs) transform one bundled portrait
 
 While the local server is running, open the [browser smoke test](http://127.0.0.1:8080/tests/browser.html) and look for `PASS`. After building, run the [full browser test](http://127.0.0.1:8080/tests/browser.html?dist&ai) for the deployed layout, including real segmentation inference on a multicolor background. The optional [offline checker](./verify_pixels.py) runs separately from the app.
 
-The [jewelry box browser test](http://127.0.0.1:8080/tests/box-browser.html?dist) runs against the build on localhost with a temporary database. It exercises legacy data, storage permission handling, backup integrity, merge previews, rollback, concurrent writes and capacity.
+The [jewelry box browser test](http://127.0.0.1:8080/tests/box-browser.html?dist) runs against the build on localhost with a temporary database. It exercises legacy data, storage permission handling, backup integrity, share cancellation, photo sets, merge previews, rollback, concurrent writes and capacity. The mobile tests simulate WeChat and its share API. For a device check, use WeChat on an iPhone to save and verify a test collection through both Files and Photos, then import into a separate browser and compare. Keep the source collection intact.
 
 ```sh
 python -m pip install Pillow numpy
