@@ -331,7 +331,7 @@
       if (data[i]) used++;
     }
     if (!used) return null;
-    return {mask:{x,y,width,height,data},surface:ctx.canvas};
+    return {mask:{x,y,width,height,data,pins:seed?.pins},surface:ctx.canvas};
   }
   function refreshMasks() {
     const seed=state.cleanOld ? state.oldMask:null;

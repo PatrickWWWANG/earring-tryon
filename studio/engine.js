@@ -57,7 +57,10 @@
       const start = (top + v - mask.y) * mask.width + left - mask.x;
       data.set(mask.data.subarray(start, start + width), v * width);
     }
-    return { x: left, y: top, width, height, data, repairedPixels };
+    const pins = Array.isArray(mask.pins) ? mask.pins
+      .filter(p => p && Number.isFinite(p.x) && Number.isFinite(p.y))
+      .map(({x, y}) => ({x, y})) : [];
+    return { x: left, y: top, width, height, data, repairedPixels, pins };
   }
 
   // Fill each continuous stroke using pairs of unpainted donor pixels.
@@ -215,6 +218,218 @@
     }
   }
 
+  // A stud can interrupt the edge of the ear. Interpolating across both
+  // materials together makes a dark notch, even with a perfect mask. Look
+  // for two independent runs of intact skin-to-hair transitions instead.
+  function edgeRun(base, crop, start, direction, top, span) {
+    const radius=Math.max(3,Math.round(span*.1));
+    const rows=Math.max(5,Math.ceil(span*.16));
+    const src=base.data, stride=base.width*4;
+    const light=i=>(src[i]*2+src[i+1]+src[i+2])*.25;
+    const samples=[];
+    const first=Math.max(radius, Math.floor(top-.28*span));
+    const last=Math.min(base.height-radius-1,Math.ceil(top+1.28*span));
+    for (let k=0;k<rows*2 && samples.length<rows;k++) {
+      const x=start+direction*k;
+      if (x<0 || x>=base.width) break;
+      let score=0, hit=null;
+      for (let y=first;y<=last;y++) {
+        const i=(y*base.width+x)*4, a=i-radius*stride, b=i+radius*stride;
+        const high=light(a), low=light(b), gap=high-low;
+        if (high<48 || gap<26 || low>high*.61 || src[a]-src[a+2]<14 ||
+            src[a]<src[a+1]+5 || src[a+1]<src[a+2]-6) continue;
+        const drop=light(i-stride)-light(i+stride);
+        if (drop<gap*.22 || drop<score) continue;
+        let blocked=false, mass=0;
+        for (let t=-radius;t<=radius;t++) {
+          if (maskAt(crop,x,y+t)) { blocked=true; break; }
+          mass+=Math.max(0,Math.min(1,(light(i+t*stride)-low)/gap));
+        }
+        if (blocked) continue;
+        score=drop;
+        hit={x:x+.5,y:y-radius+mass,high,low,blur:gap/drop};
+      }
+      if (!hit) continue;
+      if (samples.length) {
+        const prev=samples[samples.length-1];
+        if (Math.abs(hit.y-prev.y)>1.5+Math.abs(hit.x-prev.x)) break;
+      }
+      samples.push(hit);
+    }
+    const n=samples.length;
+    if (n<Math.max(3,rows*.5)) return null;
+    const mean=key=>samples.reduce((sum,s)=>sum+s[key],0)/n;
+    const x=mean('x'), y=mean('y');
+    let xx=0, xy=0;
+    for (const s of samples) {
+      xx+=(s.x-x)**2;
+      xy+=(s.x-x)*(s.y-y);
+    }
+    const slope=xy/xx;
+    if (Math.abs(slope)>1.25 || samples.some(s=>Math.abs(s.y-y-slope*(s.x-x))>1.6)) return null;
+    const contact=samples[0].x;
+    return {x:contact,y:y+slope*(contact-x),slope,high:mean('high'),low:mean('low'),blur:mean('blur')};
+  }
+
+  // Match the immediate rim without copying discolored pixels from a
+  // cast shadow. Clipping the residual to a few tone levels prevents a
+  // sharp specular fleck or a dark hair from propagating into the lobe.
+  function matchSkin(base,crop,x,y,edge,span,color) {
+    const radius=Math.min(7,Math.ceil(span*.13));
+    let r=0,g=0,b=0,sum=0,closest=radius+1;
+    for (let dy=-radius;dy<=radius;dy++) {
+      if (y+dy<0 || y+dy>=base.height || y+dy+.5>edge-2) continue;
+      for (let dx=-radius;dx<=radius;dx++) {
+        const d=dx*dx+dy*dy;
+        if (!d || d>radius*radius || x+dx<0 || x+dx>=base.width || maskAt(crop,x+dx,y+dy)) continue;
+        const p=((y+dy)*base.width+x+dx)*4;
+        const dr=base.data[p]-color[0], dg=base.data[p+1]-color[1], db=base.data[p+2]-color[2];
+        if (Math.max(Math.abs(dr),Math.abs(dg),Math.abs(db))>22 ||
+            Math.abs(dr-dg)>10 || Math.abs(dg-db)>10) continue;
+        const w=1/(d*d);
+        r+=dr*w; g+=dg*w; b+=db*w; sum+=w;
+        closest=Math.min(closest,Math.sqrt(d));
+      }
+    }
+    if (!sum) return;
+    const scale=(1-closest/(radius+1))*.89/sum;
+    color[0]+=r*scale; color[1]+=g*scale; color[2]+=b*scale;
+  }
+
+  function restoreLobe(base,crop,pixels,left,right,top,pin) {
+    const span=right-left+1;
+    if (span<10 || span>320) return;
+    const inset=Math.floor(span*.16);
+    const a=edgeRun(base,crop,left+inset,-1,top,span);
+    const b=edgeRun(base,crop,right-inset,1,top,span);
+    if (!a || !b || Math.abs(a.y-b.y)>span*.85 || Math.abs(a.high-b.high)>70) return;
+    const length=b.x-a.x;
+    if (length<span*.65 || length>span*1.65) return;
+    const slope=(b.y-a.y)/length;
+    // Infer curvature from the two visible tangents. A verified piercing
+    // on a hanging stud must have a little skin beneath its attachment.
+    // Bound both the reach and the rounding by the occlusion itself.
+    let sag=Math.max(-span*.06,Math.min(span*.15,(a.slope-b.slope)*length/8));
+    let rounded=false;
+    if (pin && pin.x>left+span*.2 && pin.x<right-span*.2) {
+      const depth=pin.y-(a.y+slope*(pin.x-a.x));
+      if (depth>sag && depth<span*.29) {
+        sag=Math.min(span*.26,depth+span*.155);
+        rounded=true;
+      }
+    }
+    const curve=x=>{
+      const t=(x-a.x)/length;
+      const bump=4*t*(1-t);
+      const arc=rounded ? bump*(.6+.4*Math.max(0,bump)) : bump;
+      return a.y+(b.y-a.y)*t+arc*sag;
+    };
+    const middle=curve((left+right+1)*.5);
+    if (middle<top+span*.04 || middle>top+span*1.12) return;
+    // A pendant may be much wider than its stud, or a Restore stroke
+    // may have exposed most of this boundary. Only reconnect a genuine
+    // interruption. Otherwise keep the existing directional fill.
+    let covered=0;
+    for (let x=left;x<=right;x++) {
+      if (maskAt(crop,x,Math.floor(curve(x+.5)))) covered++;
+    }
+    if (covered<span*.45) return;
+    const src=base.data;
+    const skin=[],hair=[];
+    const pad=Math.ceil(span*.44);
+    const first=Math.max(0,top-pad);
+    const last=Math.min(base.height-1,Math.ceil(middle+span*.8));
+    // Sample past the JPEG fringe. Use original pixels exclusively, never
+    // the old earring, the new layer or an already interpolated region.
+    const margin=Math.max(2,Math.round(span*.055));
+    const step=Math.max(1,Math.floor(span/28));
+    for (let x=left-pad;x<=right+pad;x+=step) {
+      if (x<0 || x>=base.width) continue;
+      const edge=curve(x+.5);
+      for (let y=first;y<=last;y+=step) {
+        const dy=y+.5-edge;
+        if (Math.abs(dy)<margin || maskAt(crop,x,y) || maskAt(crop,x-margin,y) ||
+            maskAt(crop,x+margin,y) || maskAt(crop,x,y-margin) || maskAt(crop,x,y+margin)) continue;
+        const i=4*(y*base.width+x), r=src[i],g=src[i+1],b0=src[i+2];
+        const v=(2*r+g+b0)*.25;
+        const s={x:x+.5,y:y+.5,r,g,b:b0};
+        if (dy<0 && r>g && r-b0>12 && v>Math.min(a.high,b.high)*.72 &&
+            v<Math.max(a.high,b.high)*1.35) skin.push(s);
+        if (dy>0 && v<Math.min((a.high+b.high)*.23,Math.max(a.low,b.low)+12)) hair.push(s);
+      }
+    }
+    if (skin.length<8 || hair.length<8) return;
+    // Interpolate each surface separately on a small grid, then combine
+    // them only at the continuous subpixel boundary.
+    const pitch=Math.max(2,Math.floor(span/10));
+    const stride=Math.ceil(span/pitch)+1;
+    const rows=Math.ceil(1.6*span/pitch)+1;
+    function surface(donors) {
+      const colors=new Float32Array(rows*stride*3);
+      const floor=(span*.12)**2;
+      for (let j=0,k=0;j<rows;j++) for (let i=0;i<stride;i++) {
+        const x=left+.5+i*pitch,y=top+.5+j*pitch;
+        let r=0,g=0,b=0,mass=0;
+        for (const d of donors) {
+          const q=(d.x-x)**2+(d.y-y)**2+floor;
+          const weight=1/(q*q);
+          r+=weight*d.r; g+=weight*d.g; b+=weight*d.b; mass+=weight;
+        }
+        colors[k++]=r/mass; colors[k++]=g/mass; colors[k++]=b/mass;
+      }
+      return colors;
+    }
+    const light=surface(skin), dark=surface(hair);
+    const fade=Math.min(5,Math.max(1.5,(a.blur+b.blur)*(rounded ? 1.15 : .85)));
+    const rgb=new Float32Array(3);
+    for (let x=left;x<=right;x++) {
+      const edge=curve(x+.5);
+      const u=(x-left)/pitch, i=Math.floor(u), fx=u-i;
+      const end=Math.min(crop.y+crop.height,top+1.55*span,edge+span*.55);
+      for (let y=top;y<end;y++) {
+        const p=(y-crop.y)*crop.width+x-crop.x;
+        if (!crop.data[p]) continue;
+        const v=(y-top)/pitch, j=Math.floor(v), fy=v-j;
+        const alpha=Math.max(0,Math.min(1,.5+(edge-y-.5)/fade));
+        const blend=Math.min(1,(edge+span*.55-y)/(span*.24));
+        const sample=(grid,c)=>{
+          const from=(j*stride+i)*3+c, to=from+stride*3;
+          return (grid[from]*(1-fx)+grid[from+3]*fx)*(1-fy)+
+            (grid[to]*(1-fx)+grid[to+3]*fx)*fy;
+        };
+        for (let c=0;c<3;c++) rgb[c]=sample(light,c);
+        if (alpha>.5) matchSkin(base,crop,x,y,edge,span,rgb);
+        // Ease the shading toward the curved underside, within the mask.
+        const shade=rounded ? 1-.11*Math.exp(-Math.abs(edge-y-.5)/(span*.13)) : 1;
+        for (let c=0;c<3;c++) {
+          const color=rgb[c]*shade*alpha+sample(dark,c)*(1-alpha);
+          pixels[4*p+c]+=(color-pixels[4*p+c])*blend;
+        }
+      }
+    }
+  }
+
+  function restoreEdges(base,crop,pixels) {
+    if (crop.repairedPixels<60 || crop.repairedPixels>700000) return;
+    const {width,height,data}=crop;
+    // Keep the two ears independent, even in one combined repair patch.
+    let left=-1, top=height;
+    for (let x=0;x<=width;x++) {
+      let y=0;
+      if (x<width) while (y<height && !data[y*width+x]) y++;
+      if (x<width && y<height) {
+        if (left<0) left=x;
+        top=Math.min(top,y);
+      } else if (left>=0) {
+        const low=crop.x+left, high=crop.x+x-1;
+        const pin=crop.pins.find(p=>p.x>=low && p.x<high+1 &&
+          maskAt(crop,Math.floor(p.x),Math.floor(p.y)));
+        restoreLobe(base,crop,pixels,low,high,crop.y+top,pin);
+        left=-1; top=height;
+      }
+    }
+  }
+
   function inpaint(base, crop) {
     const { x, y, width, height, data, repairedPixels } = crop;
     const out = new Uint8ClampedArray(width * height * 4);
@@ -224,6 +439,7 @@
     interpolate(base, crop, out, weights, 1, 1);
     interpolate(base, crop, out, weights, -1, 1);
     softenRepair(crop,out);
+    restoreEdges(base,crop,out);
     transferGrain(base,crop,out);
     for (let v = 0; v < height; v++) {
       for (let u = 0; u < width; u++) {
@@ -258,7 +474,9 @@
     const memo = patches.get(patch);
     if (!memo || memo.source !== base.data || memo.stride !== base.width ||
         crop.x !== memo.crop.x || crop.y !== memo.crop.y ||
-        crop.width !== memo.crop.width || crop.height !== memo.crop.height) return false;
+        crop.width !== memo.crop.width || crop.height !== memo.crop.height ||
+        crop.pins.length !== memo.crop.pins.length) return false;
+    if (crop.pins.some((p, i) => p.x !== memo.crop.pins[i].x || p.y !== memo.crop.pins[i].y)) return false;
     for (let i = 0; i < crop.data.length; i++) {
       if (crop.data[i] !== memo.crop.data[i]) return false;
     }

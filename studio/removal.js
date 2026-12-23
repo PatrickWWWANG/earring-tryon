@@ -426,6 +426,46 @@
     return accepted.length===1 ? accepted[0] : null;
   }
 
+  // The contact shadow around a verified metal stud can remain on skin
+  // and become an interpolation donor. A few dark JPEG pixels then leave
+  // a deep notch through the lobe. Look outwards from the original edge
+  // towards intact skin. Never grow from the new pixels or into black hair.
+  function studFringe({w,h,data,unit},bits,top,joint,left,right) {
+    const radius=Math.min(5,Math.round(Math.min(unit*.008,joint*.12)));
+    if (radius<2) return;
+    const reach=radius*2+1, directions=[-1,1,-w,-w-1,-w+1];
+    const extend=[];
+    const lo=Math.max(reach,left-radius-2), hi=Math.min(w-reach-1,right+radius+2);
+    const first=Math.max(reach,top-radius*2-2), last=Math.min(h-reach-1,top+Math.ceil(joint*.57));
+    for (let y=first;y<=last;y++) for (let x=lo;x<=hi;x++) {
+      const p=y*w+x;
+      if (bits[p]) continue;
+      const i=p*3, r=data[i], g=data[i+1], b=data[i+2];
+      if (r<39 || g<8 || r-g<12 || g-b<5) continue;
+      // Near the hairline a shadow alone is ambiguous. Require a trace
+      // of the metal's yellow chroma before editing a dark boundary.
+      if (y>=top+joint*.3 && g-b<16) continue;
+      for (const d of directions) {
+        let k=1;
+        while (k<=radius && !bits[p-k*d]) k++;
+        if (k>radius) continue;
+        let n=1;
+        while (n<=reach && !bits[p+n*d]) n++;
+        if (n<=reach) continue;
+        const a=(p+d*(reach-2))*3, j=(p+d*reach)*3;
+        const red=data[j], green=data[j+1], blue=data[j+2];
+        if (green<42 || red-green<15 || green-blue<6 || Math.abs(red-green-r+g)>14 ||
+            Math.abs(data[a+1]-green)>14 || Math.abs(data[a]-red)>17) continue;
+        const shadow=green-g>=14 && red-r>=10 && blue-b>=10;
+        const metal=g-green>=13 && r-red>=16 && g-b>=green-blue+6;
+        if (!shadow && !metal) continue;
+        extend.push(p);
+        break;
+      }
+    }
+    for (const p of extend) bits[p]=1;
+  }
+
   // A matte gold core excludes bright reflections, shaded clasps and JPEG
   // edges. Recover these only in the immediate vicinity of a verified drop.
   // Work from the unbridged pixels so genuine openings keep their hair color.
@@ -436,6 +476,23 @@
     for (const p of pixels) bits[p]=1;
     const directions=[1,-1,w,-w,1+w,1-w,w-1,-w-1];
     const reaches=Math.max(2,Math.min(8,Math.round(.017*unit)));
+    // Warm skin may satisfy the weak gold test, especially in direct
+    // sunlight. Reject growth into a color that continues beyond the
+    // maximum reach on two sides of the stud. Never trim a metal seed.
+    function continuousSkin(p,r,g,b) {
+      if (r-g<10 || g-b<4 || g-b>42) return false;
+      const row=Math.floor(p/w), col=p%w;
+      let matches=0;
+      for (const [dx,dy] of [[-1,0],[1,0],[0,-1],[-1,-1],[1,-1]]) {
+        const x=col+dx*(reaches+2), y=row+dy*(reaches+2);
+        if (x<0 || x>=w || y<0) continue;
+        const q=y*w+x, k=q*3;
+        if (bits[q]) continue;
+        if (Math.abs(data[k]-r)<=12 && Math.abs(data[k+1]-g)<=12 &&
+            Math.abs(data[k+2]-b)<=12 && ++matches>=2) return true;
+      }
+      return false;
+    }
     const queue=pixels.slice();
     let start=0;
     for (let pass=0;pass<reaches && start<queue.length;pass++) {
@@ -453,6 +510,7 @@
           const glint=g>134 && r>=g-10 && b<g+14 && (lower || r-g<35);
           const shaded=lower && g>48 && r>=g && r>b+15 && g>b+6;
           if (!gold && !glint && !shaded && !reflection) continue;
+          if (!lower && continuousSkin(q,r,g,b)) continue;
           bits[q]=1;
           queue.push(q);
         }
@@ -482,6 +540,7 @@
         }
       }
     }
+    studFringe(view,bits,top,joint,piece.left,piece.right);
     // Remove tiny gaps inside a reflective top or clasp. Deliberately
     // leave larger negative space in the pendant intact.
     visit(bits,w,h,0,hole=>{
@@ -637,7 +696,8 @@
         }
       }
     }
-    return {mask:{x,y,width,height,data},pins:parts.map(part=>part?.pin || null)};
+    const pins=parts.map(part=>part?.pin || null);
+    return {mask:{x,y,width,height,data,pins},pins};
   }
 
   let network=root.TryOldModel,dropModel=root.TryDropModel;
