@@ -1,0 +1,19 @@
+# Local configuration, credentials and private test material
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+private/
+uploads/
+test-photos/
+
+# Generated outputs
+edgeone-test.zip
+__pycache__/
+*.py[cod]
+.venv/
+node_modules/
+dist/
+.DS_Store
+Thumbs.db
