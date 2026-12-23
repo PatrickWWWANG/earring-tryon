@@ -13,6 +13,12 @@ The editor places transparent jewelry layers on a fixed portrait. Photos, cutout
 - **Scale.** Initial size uses face width and product aspect ratio. Set the length from the stud to the bottom of the piece and mark a reference in the same plane as the ear. At 100% size, the drop in pixels is `reference pixels × earring mm / reference mm`. Perspective, camera angle and inaccurate measurements affect this estimate. Without calibration the size is approximate.
 - **Storage.** The [jewelry box](./studio/box.js) saves up to 16 named cutouts, their anchors, scale ratios and optional lengths in IndexedDB on explicit request. Storage is specific to the browser and site origin. Portraits stay out of this database. Up to four comparison snapshots live in page memory and clear on portrait change or reload.
 
+## Gesture handling
+
+The [portrait view](./studio/tools.js) locks a gesture to the first contact. The [hit test](./studio/hit.js) projects the touch back into each piece, testing alpha and occlusion after perspective, mirroring, rotation and zoom. A small screen-space margin helps with tiny studs. A touch can move up to five CSS pixels before it counts as a drag. A second pointer cancels a tentative edit and takes over the viewport. The remaining finger pans until release. The aspect-fit transform and offsets affect only the preview.
+
+Design references include [Apple gesture guidance](https://developer.apple.com/design/human-interface-guidelines/gestures), [Android movement tracking](https://developer.android.com/develop/ui/views/touch-and-input/gestures/movement), and the W3C guidance on [target size](https://www.w3.org/WAI/WCAG22/Understanding/target-size-minimum.html) and [alternatives to dragging](https://www.w3.org/WAI/WCAG22/Understanding/dragging-movements.html). The specific tolerance and pan bounds are editor design choices.
+
 ## Pixel guarantee
 
 [Rendering](./studio/engine.js) starts from a copy of the baseline. It interpolates from neighboring pixels inside the active repair mask, smooths large repairs and borrows subtle texture from adjacent areas of similar color. It then blends the transformed jewelry in linear light. Repair estimates hidden detail and can leave artifacts. Use a bare ear and omit repair for the smallest possible change area.

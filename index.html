@@ -24,6 +24,7 @@
   <script defer src="studio/segment.js"></script>
   <script defer src="studio/audit.js"></script>
   <script defer src="studio/export.js"></script>
+  <script defer src="studio/hit.js"></script>
   <script defer src="studio/app.js"></script>
 </head>
 <body>
@@ -50,7 +51,7 @@
   <main class="wrap">
     <section class="workspace" aria-label="人像编辑">
       <div id="stage" class="stage">
-        <canvas id="portrait" aria-label="人像预览。点耳垂放置耳饰，拖动或用方向键微调。" tabindex="0"></canvas>
+        <canvas id="portrait" aria-label="拖照片移动画面，拖耳饰调整位置。双指缩放，方向键微调耳饰。" tabindex="0"></canvas>
         <div class="photo-actions">
           <span id="demoLabel" class="glass">示例人像</span>
           <button class="glass" id="compare" aria-pressed="false"><i data-icon="compare"></i><span>原图</span></button>
@@ -60,13 +61,15 @@
             <button class="icon" id="minus" title="缩小" aria-label="缩小"><i data-icon="minus"></i></button>
             <button id="fit" title="适应画面" aria-label="适应画面">100%</button>
             <button class="icon" id="plus" title="放大" aria-label="放大"><i data-icon="plus"></i></button>
-            <button class="icon" id="pan" title="移动照片" aria-label="移动照片" aria-pressed="false"><i data-icon="hand"></i></button>
+            <button id="recenter" title="回到初始画面">回中</button>
+            <button class="icon" id="pan" title="移动照片" aria-label="移动照片" aria-pressed="false" hidden><i data-icon="hand"></i></button>
           </div>
           <button class="glass" id="retouch" aria-pressed="false"><i data-icon="brush"></i><span>精修</span></button>
         </div>
         <button id="locate" class="glass" hidden><i data-icon="target"></i>重新定位</button>
         <button class="glass" id="stopMeasure" hidden>取消标记</button>
         <div class="hint" role="status" id="hint" hidden></div>
+        <span id="gesture" hidden></span>
         <div id="busy" role="status"><div class="spin"></div><span>正在准备试戴…</span></div>
       </div>
       <div class="under">
@@ -115,6 +118,7 @@
         <section id="adjust">
           <div class="line">
             <h2>调整</h2>
+            <button class="plain" id="place" aria-pressed="false">点选位置</button>
             <button class="plain" id="focus"><i data-icon="target"></i>放大耳部</button>
             <button class="plain" id="reset"><i data-icon="reset"></i>重置</button>
           </div>
@@ -189,7 +193,8 @@
     <ol>
       <li><b>选两张照片。</b>选择一张露出耳垂的人像和一张耳饰照片，先选哪张都可以。商品图背景复杂时会自动启用 AI 抠图。尽量选耳饰突出、无遮挡的照片，也可以直接试戴示例款。</li>
       <li><b>自动试戴。</b>系统会在本机定位耳垂、修补识别到的旧饰，并为新耳饰匹配光线和角度。首次使用 AI 抠图需要加载约 20 MB 的文件，照片不会上传。满意后点「保存」。按住「原图」可对比。</li>
-      <li><b>按需微调。</b>位置不准时点一下耳洞或拖动耳饰。用「编辑抠图」切换左右款、修边或重新标记耳针。到「手动调整」可关闭光线和角度匹配、加戴另一只或校准尺寸。</li>
+      <li><b>移动和缩放。</b>单指拖动照片，耳饰随照片一起移动。按住耳饰拖动，只移动这只耳饰。双指可缩放或平移，点「回中」恢复视图。移动画面不会裁剪成图。</li>
+      <li><b>按需微调。</b>也可以在「手动调整」中选「点选位置」，再点一下耳洞。用「编辑抠图」切换左右款、修边或重新标记耳针。到「手动调整」可关闭光线和角度匹配、加戴另一只或校准尺寸。</li>
       <li><b>精修局部。</b>识别到原有耳饰后会自动修补，可随时关闭。若有遗漏，到「局部精修」中用「去旧饰」补涂，用「遮挡」让耳饰藏到发丝后。需要严格保护的部位可用「保护区」标出。</li>
       <li><b>逐像素校验。</b>保存前会检查原尺寸 PNG，只有新耳饰可见部分和已启用的旧饰修补区允许变化。基准是浏览器解码后、不透明的标准色彩空间人像。</li>
     </ol>

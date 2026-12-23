@@ -43,7 +43,15 @@ main { display:grid; grid-template-columns:minmax(0,1fr) var(--sidebar); gap:var
 #portrait,#cutCanvas { position:absolute; inset:0; width:100%; height:100%; cursor:crosshair; touch-action:none; user-select:none; -webkit-touch-callout:none; outline-offset:-4px }
 #portrait { cursor:move }
 #portrait.paint { cursor:crosshair }
+#portrait { cursor:grab }
+#portrait.paint { cursor:crosshair }
 #portrait.pan,#cutCanvas.pan { cursor:grab }
+#portrait.moving { cursor:grabbing }
+#gesture { pointer-events:none; position:absolute; top:14px; left:50%; transform:translateX(-50%); color:#fff;
+  background:#29221dd9; padding:7px 13px; font-size:12px; white-space:nowrap; border-radius:24px }
+#place[aria-pressed=true] { background:var(--cream); color:var(--brass); box-shadow:0 0 0 1px var(--gold) inset }
+#place { padding:0 6px; min-height:34px }
+#recenter { font-size:12px; padding:0 9px; min-height:34px }
 .photo-actions,.corner { position:absolute; left:20px; right:20px; display:flex; justify-content:space-between; pointer-events:none }
 .photo-actions { top:20px; justify-content:flex-end }
 #demoLabel { margin-right:auto; padding:0 15px; font-size:13px; background:#2a201b73; color:white; pointer-events:none }
@@ -55,8 +63,8 @@ button.glass { padding:0 16px }
 .zoom { padding:0 3px; gap:0 }
 .zoom .icon { height:34px; width:34px }
 .zoom button:nth-child(2) { min-width:48px; height:34px; font-size:13px; font-variant-numeric:tabular-nums }
-.zoom button:last-child { margin-left:5px; position:relative }
-.zoom button:last-child:before { position:absolute; left:-3px; content:""; width:1px; height:16px; background:#dcd6cc }
+.zoom button:last-child,#recenter { margin-left:5px; position:relative }
+.zoom button:last-child:before,#recenter:before { position:absolute; left:-3px; content:""; width:1px; height:16px; background:#dcd6cc }
 .zoom button[aria-pressed=true] { color:var(--brass); background:#f2e8da }
 .under { padding:16px 3px 0; color:var(--muted); font-size:12px; gap:14px; flex-wrap:wrap }
 .under span,.phone-foot { gap:7px }

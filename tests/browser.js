@@ -155,6 +155,108 @@ function tap(x, y, w, h) {
   }
 }
 
+async function testDemoGestures() {
+  const canvas = get('portrait');
+  const ctx = canvas.getContext('2d');
+  const size = 1254;
+  const scale = () => Math.min(canvas.clientWidth, canvas.clientHeight) / size;
+  const clientX = x => canvas.clientWidth / 2 + (x - size / 2) * scale();
+  const clientY = y => canvas.clientHeight / 2 + (y - size / 2) * scale();
+  function touch(type, x, y, id = 6) {
+    const rect = canvas.getBoundingClientRect();
+    canvas.dispatchEvent(new PointerEvent(type, {
+      pointerId: id, pointerType: 'touch', isPrimary: id === 6, bubbles: true, cancelable: true,
+      clientX: rect.left + clientX(x), clientY: rect.top + clientY(y),
+      buttons: type === 'pointerdown' || type === 'pointermove' ? 1 : 0
+    }));
+  }
+  // Average a patch in device pixels. The demo's dark eye and pearl highlight
+  // contrast with the skin under them even after fractional scaling.
+  function blue(x, y) {
+    const sx = canvas.width / canvas.clientWidth, sy = canvas.height / canvas.clientHeight;
+    const radius = Math.max(2, Math.round(12 * scale() * sx));
+    const patch = ctx.getImageData(Math.round(clientX(x) * sx) - radius,
+      Math.round(clientY(y) * sy) - radius, radius * 2, radius * 2).data;
+    let sum = 0;
+    for (let i = 2; i < patch.length; i += 4) sum += patch[i];
+    return sum / (patch.length / 4);
+  }
+  async function exportedPixels() {
+    const output = draw(size, size);
+    output.drawImage(await exportPng(size, size), 0, 0);
+    await closeResult();
+    return new Uint32Array(output.getImageData(0, 0, size, size).data.buffer);
+  }
+
+  get('fit').click();
+  const eye = blue(500, 360), pearl = blue(896, 650);
+  const eyeAt = x => Math.abs(blue(x, 360) - eye) < 24;
+  const pearlAt = x => Math.abs(blue(x, 650) - pearl) < 24;
+  const centered = () => eyeAt(500) && pearlAt(896) && !pearlAt(771) && get('undo').disabled;
+  const original = await exportedPixels();
+  touch('pointerdown', 610, 530);
+  touch('pointerup', 610, 530);
+  check(centered(), 'A stray touch on the face leaves the earring in place');
+  touch('pointerdown', 610, 530);
+  touch('pointermove', 485, 530);
+  touch('pointerup', 485, 530);
+  check(get('fit').textContent === '100%' && eyeAt(375) && !eyeAt(500) && pearlAt(771) &&
+    !pearlAt(896) && get('undo').disabled, 'At 100%, dragging the face pans the portrait and earring together');
+  const panned = await exportedPixels();
+  check(original.every((value, i) => value === panned[i]), 'Panning leaves every exported pixel unchanged');
+  touch('pointerdown',771,685);
+  touch('pointermove',646,685);
+  touch('pointerup',646,685);
+  check(eyeAt(375) && pearlAt(646) && !get('undo').disabled,
+    'A second drag hits the earring at its new screen position while the view stays panned');
+  get('undo').click();
+  get('recenter').click();
+  check(centered(), 'Recenter restores the original view without an edit');
+
+  touch('pointerdown',896,685);
+  touch('pointermove',896+2/scale(),685);
+  touch('pointerup',896+2/scale(),685);
+  check(centered(), 'Two CSS pixels of finger jitter do not move jewelry or create history');
+
+  touch('pointerdown', 896, 685);
+  touch('pointermove', 771, 685);
+  touch('pointerup', 771, 685);
+  check(eyeAt(500) && pearlAt(771) && !pearlAt(896) && !get('undo').disabled,
+    'Dragging the pearl moves only the earring and preserves the grab offset');
+  get('undo').click();
+  check(centered(), 'One undo restores the earring');
+  touch('pointerdown', 896, 685);
+  touch('pointermove', 771, 685);
+  touch('pointercancel', 771, 685);
+  check(centered(), 'A cancelled drag restores the pearl without recording an edit');
+
+  touch('pointerdown', 896, 685);
+  touch('pointermove', 830, 685);
+  touch('pointerdown', 490, 685, 7);
+  touch('pointermove', 310, 685, 7);
+  touch('pointerup', 310, 685, 7);
+  touch('pointerup', 830, 685);
+  const zoomed = parseInt(get('fit').textContent, 10) > 100;
+  get('fit').click();
+  check(zoomed && centered(), 'A pinch starting on the pearl zooms without moving it');
+
+  frame.contentDocument.querySelector('[data-tab="adjust"]').click();
+  get('place').click();
+  touch('pointerdown',610,530);
+  touch('pointermove',485,530);
+  touch('pointerup',485,530);
+  check(eyeAt(375) && pearlAt(771) && get('place').getAttribute('aria-pressed')==='true',
+    'Dragging during tap placement pans without consuming the pending tap');
+  get('recenter').click();
+  touch('pointerdown',771,559);
+  touch('pointerup',771,559);
+  check(eyeAt(500) && pearlAt(771) && !get('export').disabled,
+    'Explicit tap placement moves just the selected earring');
+  get('undo').click();
+  frame.contentDocument.querySelector('[data-tab="styles"]').click();
+  check(centered(), 'Tap placement is undoable');
+}
+
 // Start with a real portrait and a known old piece. A small replacement
 // cannot cover the lower pearl. Check that the automatic repair removes it,
 // that the old image can be restored, and that the rest of the face is exact.
@@ -271,6 +373,7 @@ async function testSegmentation() {
 
 async function run() {
   await waitFor(ready, 'sample');
+  await testDemoGestures();
   const initial = get('size').valueAsNumber;
   get('shrink').click();
   const smaller = get('size').valueAsNumber;

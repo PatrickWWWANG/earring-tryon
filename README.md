@@ -22,6 +22,12 @@ Open [the editor](http://127.0.0.1:8080/). Local development needs no build step
 
 The editor uses face landmarks for placement, a small classifier and visual cues for old jewelry, and U²-NetP for difficult cutouts. The first complex cutout loads about 20 MB of model and runtime files from this site. It requires a browser with module workers and WebAssembly SIMD. A timeout or a weak result leaves the manual editor available. No photo or face crop is sent to an inference service. See the [processing details](./DESIGN.md#images-and-placement) and [model notices](./studio/assets/segmentation/NOTICE.txt).
 
+### Moving and zooming
+
+- Drag the portrait to pan the entire preview at any zoom. Pinch to move and zoom around the midpoint. Recenter to restore the full view. These gestures leave export framing and history unchanged.
+- Drag a visible earring to move just that piece. Use the position button in manual adjustments to tap a new piercing instead, or use the arrow keys when the canvas is focused. The old jewelry repair stays fixed to the original portrait.
+- In retouch mode, one finger paints. Pan with two fingers or the hand control. Measurement and second-ear placement accept a tap on release.
+
 ### Optional adjustments
 
 - If an ear cannot be located, tap the piercing. If background removal is uncertain, try the AI button in the cutout editor, refine the selection or choose another photo. Refine holes and edges, select a side or set the attachment point.

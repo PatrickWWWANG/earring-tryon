@@ -15,7 +15,7 @@
   let panel = 'styles', brush = 'repair', erasing = false;
   let applying = null, hover = null, pending = false, drag = null, slider = null;
   let paintCache = {}, prepared, covered, protectedArea, zone;
-  let measuring = null, measuringTap = null, coverage = false;
+  let measuring = null, tapIntent = null, reposition = false, coverage = false;
   const brushes = {
     repair:'这里暂时隐藏新耳饰。涂抹旧饰进行修补，用「恢复」擦掉修补。打开「显示笔迹」查看自动和手动范围。',
     hide:'涂出挡在耳饰前的头发或耳垂。用「恢复」让耳饰重新露出。',
@@ -162,12 +162,12 @@
       custom:state?.custom || null,unresolved:demo ? null : state?.unresolved || null,demo,
       faceWidth:null,oldMask:null,oldChecked:false,cleanOld:false};
     history.length = future.length = 0;
-    pending = comparison = false;
+    pending = reposition = comparison = false;
     hover = applying = drag = slider = null;
     paintCache = {};
     prepared = covered = protectedArea = zone = null;
     coverage = false;
-    measuring = measuringTap = null;
+    measuring = tapIntent = null;
     TryBox.clear();
     $('showBrush').checked = false;
     panel = 'styles';
@@ -206,7 +206,7 @@
     }
     to.push(snapshot());
     state = from.pop();
-    pending = comparison = false;
+    pending = reposition = comparison = false;
     slider = applying = drag = null;
     sync();
   }
@@ -393,6 +393,17 @@
       ctx.restore();
     }
     if (clean) return;
+    if (drag) {
+      const {x,y}=selected().point;
+      ctx.beginPath();
+      ctx.arc(x,y,16/viewport.scale,0,Math.PI*2);
+      ctx.strokeStyle='#28160370';
+      ctx.lineWidth=3/viewport.scale;
+      ctx.stroke();
+      ctx.strokeStyle='white';
+      ctx.lineWidth=1.5/viewport.scale;
+      ctx.stroke();
+    }
     if (coverage) {
       for (const part of [zone,prepared,protectedArea]) {
         if (!part) continue;
@@ -423,44 +434,27 @@
     }
   }
 
-  // Store the pre-gesture snapshot so a pinch never leaves an accidental earring.
-  function start(p) {
-    if (busy || comparison || !inBounds(p)) return;
-    if (measuring) { measuringTap=p; return; }
+  function start(p,pointerType) {
+    if (busy || comparison || !inBounds(p)) return 'pan';
     if (panel==='retouch') {
       applying = {points:[p],erase:erasing,radius:Number($('diameter').value)/2/view.scale};
       hover=p;
-    } else {
-      drag = {before:snapshot(),pending,dx:0,dy:0,start:p};
-      if (pending) {
-        const mate=selected().design.mate;
-        state.items.push({...selected(),design:mate || selected().design,mirror:mate ? false:!selected().mirror,point:p});
-        state.active=1;
-        pending = false;
-      } else {
-        let best=-1,dist=Infinity;
-        const layers=jewelry();
-        layers.forEach((layer,i)=>{
-          const radians = -layer.angle*Math.PI/180, dx=p.x-layer.x,dy=p.y-layer.y;
-          const x = layer.anchorX+(dx*Math.cos(radians)-dy*Math.sin(radians))*(layer.mirror?-1:1)/(layer.scale*layer.widthScale);
-          const y = layer.anchorY+(dx*Math.sin(radians)+dy*Math.cos(radians))/layer.scale;
-          const margin=9/(view.scale*layer.scale);
-          const d = Math.hypot(dx,dy);
-          if (d<dist && (d*view.scale<=12 ||
-            (x>=-margin && x<layer.image.width+margin && y>=-margin && y<layer.image.height+margin))) {
-            best=i;
-            dist=d;
-          }
-        });
-        if (best >= 0) {
-          state.active=best;
-          drag.dx=selected().point.x-p.x;
-          drag.dy=selected().point.y-p.y;
-          drag.grab=true;
-        } else selected().point={...selected().point,...p};
-      }
+      view.draw();
+      return 'edit';
     }
+    // A tap only commits on release. A drag in any of these modes still
+    // moves the viewport, and a pinch cannot leave a spurious placement.
+    if (measuring || pending || reposition || !selected().point) {
+      tapIntent=measuring ? 'measure':pending ? 'second':'place';
+      return 'tap';
+    }
+    const hit=TryHit.pick(jewelry(),p,view.scale,covered?.mask,pointerType,state.active);
+    if (hit<0) return 'pan';
+    const before=snapshot();
+    state.active=hit;
+    drag={before,dx:selected().point.x-p.x,dy:selected().point.y-p.y};
     view.draw();
+    return 'drag';
   }
 
   function move(p) {
@@ -468,16 +462,33 @@
       applying.points.push(p);
       hover=p;
     } else if (drag) {
-      if (drag.grab && Math.hypot(p.x-drag.start.x,p.y-drag.start.y)*view.scale<2) return;
       selected().point={...selected().point,x:clamp(p.x+drag.dx,0,base.width-1),y:clamp(p.y+drag.dy,0,base.height-1)};
     } else return;
     view.draw();
   }
 
   function end(p) {
-    if (measuring && measuringTap) {
-      measuringTap=null;
-      if (p && inBounds(p)) measurePoint(p);
+    if (tapIntent) {
+      const intent=tapIntent;
+      tapIntent=null;
+      if (!p || !inBounds(p)) return;
+      if (intent==='measure') {
+        if (measuring) measurePoint(p);
+        return;
+      }
+      remember();
+      locating=null;
+      if (intent==='second' && pending) {
+        const mate=selected().design.mate;
+        state.items.push({...selected(),design:mate || selected().design,mirror:mate ? false:!selected().mirror,point:p});
+        state.active=1;
+      } else {
+        selected().point={...selected().point,...p};
+      }
+      pending=reposition=false;
+      if (!state.demo && !state.oldChecked) findOld(false);
+      fitPiece(selected());
+      sync();
       return;
     }
     if (applying) {
@@ -494,14 +505,11 @@
         notify(/[\u4e00-\u9fff]/.test(e.message) ? e.message : '精修失败，请缩小笔刷或换一张小图。');
       }
     } else if (drag) {
-      if (p && Math.hypot(p.x-drag.start.x,p.y-drag.start.y)*view.scale>=2) move(p);
-      const last=drag.before.items[state.active];
-      if (!last || last.point !== selected().point) {
+      const previous=drag.before.items[state.active].point;
+      if (previous.x!==selected().point.x || previous.y!==selected().point.y) {
         remember(drag.before);
-        locating=null;
-        if (!last?.point && !state.demo && !state.oldChecked) findOld(false);
         fitPiece(selected());
-      }
+      } else selected().point=previous;
       drag=null;
     }
     sync();
@@ -509,14 +517,20 @@
 
   function cancel() {
     if (drag) {
-      state=drag.before;
-      pending=drag.pending;
+      selected().point=drag.before.items[state.active].point;
+      state.active=drag.before.active;
     }
-    drag=applying=hover=measuringTap=null;
+    drag=applying=hover=tapIntent=null;
     sync();
   }
 
   const view = new Studio.View(canvas,{
+    freePan:true,
+    onGesture:action=>{
+      const label=$('gesture');
+      label.textContent=action==='pan' ? '移动画面':action==='pinch' ? '双指缩放':action==='drag' ? '移动耳饰':'';
+      label.hidden=!label.textContent;
+    },
     onDraw:draw,onStart:start,onMove:move,onEnd:end,onCancel:cancel,
     onHover:p=>{ if (panel==='retouch' && !busy) {hover=p;view.draw();} },
     onPan:()=>sync(), onZoom:()=>{ if (base) sync(); }
@@ -557,11 +571,16 @@
     const item=selected(), paired=state.items.length===2;
     const painting=panel==='retouch';
     $('panel').dataset.panel=panel;
-    canvas.classList.toggle('paint',painting || !item.point || pending);
+    canvas.classList.toggle('paint',!comparison && (painting || !item.point || pending || reposition || !!measuring));
+    $('pan').hidden=!painting;
+    $('recenter').hidden=painting;
+    $('place').disabled=!item.point || pending || !!state.unresolved;
+    press($('place'),reposition);
+    $('place').textContent=reposition ? '取消定位':'点选位置';
     $('undo').disabled=history.length===0;
     $('redo').disabled=future.length===0;
     updateFlow();
-    $('export').disabled = busy || !item.point || pending || !!measuring || !!state.unresolved;
+    $('export').disabled = busy || !item.point || pending || reposition || !!measuring || !!state.unresolved;
     $('focus').disabled=$('looks').disabled=$('coverage').disabled=!item.point || pending || !!state.unresolved;
     $('stopMeasure').hidden=!measuring;
     $('locate').hidden=!!locating || !!item.point || !!measuring || painting || view.pan || comparison;
@@ -583,9 +602,9 @@
     $('guide').lastElementChild.textContent = view.pan ? '拖动平移，点手形图标返回编辑'
       : comparison ? '正在查看原图' : painting
       ? '在照片上涂抹，放大后可精细操作' : item.point && !state.unresolved
-      ? '按住原图对比，拖动耳饰微调' : '两张照片即可试戴';
+      ? '拖照片移动画面，拖耳饰调整位置' : '两张照片即可试戴';
     const hint = comparison ? '正在查看原图'
-      : view.pan ? '平移中，点手形图标返回编辑' : pending ? '请点另一侧耳垂放置第二只耳饰'
+      : view.pan ? '平移中，点手形图标返回编辑' : reposition ? '请点一下新的耳洞位置' : pending ? '请点另一侧耳垂放置第二只耳饰'
       : measuring ? (measuring.first ? '点参照物的另一端' : '请点参照物的一端')
       : coverage ? '金色为改动范围，红色为保护区，绿色为允许区'
       : painting || locating ? '' : !item.point ? '没有定位到耳垂，请点一下耳洞' : '';
@@ -614,7 +633,8 @@
   }
 
   function showPanel(name) {
-    measuring=measuringTap=null;
+    measuring=tapIntent=null;
+    reposition=false;
     coverage=false;
     panel=name;
     comparison=false;
@@ -679,7 +699,7 @@
       message='请在照片上点一下耳洞，即可继续试戴';
     } else if (uploaded && custom) {
       phase='ready';
-      message='已生成试戴效果，可直接保存';
+      message='已试戴 · 拖照片移动画面，拖耳饰调整位置';
     } else if (uploaded) {
       phase='portrait';
       message='正在试戴示例款，上传耳饰即可替换';
@@ -846,6 +866,12 @@
     comparison=false;
     sync();
   };
+  $('place').onclick=()=>{
+    reposition=!reposition;
+    comparison=view.pan=coverage=false;
+    sync();
+  };
+  $('recenter').onclick=()=>$('fit').click();
   $('focus').onclick=()=>{
     const p=selected().point;
     if (view.zoom>1) view.fit();
@@ -949,7 +975,7 @@
     measuring={length:real.valueAsNumber,ref:ref.valueAsNumber};
     sync();
   };
-  $('stopMeasure').onclick=()=>{ measuring=measuringTap=null;sync(); };
+  $('stopMeasure').onclick=()=>{ measuring=tapIntent=null;sync(); };
   function measurePoint(p) {
     if (!measuring.first) {
       measuring.first=p;
@@ -1007,12 +1033,14 @@
   $('first').onclick=()=>selectSide(0);
   $('second').onclick=()=>selectSide(1);
   function selectSide(index) {
+    reposition=false;
     state.active=index;
     if (selected().design.source && selected().design!==state.custom?.mate) state.custom=selected().design;
     comparison=false;
     sync();
   }
   $('remove').onclick=()=>change(()=>{
+    reposition=false;
     state.linked=false;
     state.items.splice(state.active,1);
     state.active=0;
@@ -1020,6 +1048,7 @@
   $('addSide').onclick=()=>{
     coverage=false;
     if (state.items.length>1) return selectSide(1-state.active);
+    reposition=false;
     pending=!pending;
     comparison=view.pan=false;
     sync();
@@ -1082,7 +1111,7 @@
   pick('uploadPhoto','photoFile',false);
   pick('addProduct','productFile',true);
   $('export').onclick=()=>{
-    if (!base || !selected().point || pending || measuring || state.unresolved) return;
+    if (!base || !selected().point || pending || reposition || measuring || state.unresolved) return;
     if (panel==='retouch' || comparison || coverage) showPanel('adjust');
     task('正在生成并逐像素校验…',()=>TryExport.run(base,jewelry(),prepared?.mask,covered?.mask,
       prepared?.patch,protectedArea?.mask,zone?.mask));

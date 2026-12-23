@@ -55,6 +55,17 @@ window.Studio = (() => {
         event.preventDefault();
         this.zoomBy(Math.exp(clamp(-event.deltaY * .002,-.4,.4)),relative(event));
       },{passive:false});
+      // Choose the target once, on contact. A background drag never
+      // becomes an object drag when it crosses the earring (or vice versa).
+      const feedback = action => {
+        canvas.classList.toggle('moving', Boolean(action));
+        hooks.onGesture?.(action);
+      };
+      const cancelEdit = () => {
+        if (this.action === 'pan' || this.action === 'pinch') return;
+        if (hooks.onCancel) hooks.onCancel();
+        else hooks.onEnd?.(this.imagePoint(this.last));
+      };
       canvas.addEventListener('pointerdown', e => {
         if (!this.width || e.button > 0 || this.pointers.size >= 2) return;
         e.preventDefault();
@@ -62,45 +73,75 @@ window.Studio = (() => {
         const p = relative(e);
         this.pointers.set(e.pointerId, p);
         if (this.pointers.size === 2) {
-          if (this.action === 'edit') {
-            if (hooks.onCancel) hooks.onCancel();
-            else hooks.onEnd?.(this.imagePoint(this.last));
-          }
+          cancelEdit();
           this.action = 'pinch';
-        } else {
-          this.last = p;
-          this.action = this.pan || e.shiftKey ? 'pan' : 'edit';
-          if (this.action === 'edit') hooks.onStart?.(this.imagePoint(p));
+          const [a,b] = this.pointers.values();
+          this.pinch = { distance:Math.max(1,distance(a,b)), zoom:this.zoom,
+            anchor:this.imagePoint(center(a,b)) };
+          feedback('pinch');
+          return;
         }
+        this.last = this.origin = p;
+        this.moved = false;
+        this.slop = e.pointerType === 'touch' ? 5 : 2;
+        this.action = this.pan || e.shiftKey ? 'pan'
+          : hooks.onStart?.(this.imagePoint(p),e.pointerType) || 'edit';
+        if (this.action === 'drag') feedback('drag');
       });
+      const track = p => {
+        if (this.action === 'edit') {
+          hooks.onMove?.(this.imagePoint(p));
+        } else {
+          if (!this.moved && distance(this.origin,p) < this.slop) return;
+          if (this.action === 'tap') {
+            cancelEdit();
+            this.action = 'pan';
+          }
+          if (this.action === 'drag') hooks.onMove?.(this.imagePoint(p));
+          else if (this.action === 'pan') {
+            if (!this.moved) feedback('pan');
+            this.dx += p.x-this.last.x;
+            this.dy += p.y-this.last.y;
+            this.draw();
+          }
+          this.moved = true;
+        }
+        this.last = p;
+      };
       canvas.addEventListener('pointermove', e => {
         const p = relative(e);
         if (!this.pointers.has(e.pointerId)) {
           if (e.pointerType === 'mouse') hooks.onHover?.(this.imagePoint(p));
           return;
         }
-        const old = this.pointers.get(e.pointerId);
         this.pointers.set(e.pointerId,p);
         if (this.pointers.size === 2) {
-          const other = [...this.pointers].find(([id]) => id !== e.pointerId)[1];
-          const before = center(other,old), after = center(other,p);
-          this.zoomBy(distance(other,p)/Math.max(1,distance(other,old)), before, after);
-        } else if (this.action === 'edit') hooks.onMove?.(this.imagePoint(p));
-        else if (this.action) {
-          this.dx += p.x-old.x;
-          this.dy += p.y-old.y;
-          this.draw();
-        }
-        this.last = p;
+          // Use the original midpoint and span so clamping at the minimum
+          // zoom cannot cause drift when both fingers travel together.
+          const [a,b] = this.pointers.values();
+          const {anchor,zoom,distance:span} = this.pinch;
+          const from = { x:this.left+anchor.x*this.scale, y:this.top+anchor.y*this.scale };
+          this.zoomBy(zoom*distance(a,b)/(span*this.zoom),from,center(a,b));
+        } else track(p);
       });
       canvas.addEventListener('pointerleave', () => hooks.onHover?.(null));
       const finish = e => {
         if (!this.pointers.delete(e.pointerId)) return;
-        if (this.action === 'edit') {
-          if (e.type !== 'pointerup' && hooks.onCancel) hooks.onCancel();
-          else hooks.onEnd?.(this.imagePoint(e.type === 'pointerup' ? relative(e) : this.last));
+        if (this.action !== 'pinch') {
+          if (e.type !== 'pointerup') cancelEdit();
+          else {
+            const p = relative(e);
+            if (this.action !== 'edit' && distance(this.last,p)>0) track(p);
+            if (this.action !== 'pan') hooks.onEnd?.(this.imagePoint(p));
+          }
         }
+        // Once a second finger was involved, the remaining finger can
+        // only pan until all contacts are lifted.
+        this.pinch = null;
         this.action = this.pointers.size ? 'pan' : null;
+        this.last = this.origin = this.pointers.values().next().value;
+        this.moved = Boolean(this.action);
+        feedback(this.action);
       };
       for (const type of ['pointerup','pointercancel','lostpointercapture']) canvas.addEventListener(type,finish);
     }
@@ -124,7 +165,7 @@ window.Studio = (() => {
       this.dy = to.y-mid.y + (mid.y+this.dy-from.y)*zoom/this.zoom;
       this.zoom = zoom;
       if (changedMode) this.hooks.onZoom?.();
-      if (this.zoom === 1 && this.pan) {
+      if (!this.hooks.freePan && this.zoom === 1 && this.pan) {
         this.pan = false;
         this.hooks.onPan?.(false);
       }
@@ -151,8 +192,11 @@ window.Studio = (() => {
       if (canvas.width !== W) canvas.width = W;
       if (canvas.height !== H) canvas.height = H;
       const s = this.scale = this.zoom*Math.min(w/width,h/height);
-      const mx = Math.max(0, (s*width-w)/2);
-      const my = Math.max(0, (s*height-h)/2);
+      // Keep most of the smaller span in sight even at fit zoom. The
+      // separate cutout editor keeps its original, image-bound behavior.
+      const limit = (box, image) => this.hooks.freePan
+        ? (box+image)/2 - Math.min(image,box)*.6 : Math.max(0,(image-box)/2);
+      const mx = limit(w,s*width), my = limit(h,s*height);
       this.dx = clamp(this.dx,-mx,mx);
       this.dy = clamp(this.dy,-my,my);
       this.left = (w-s*width)/2 + this.dx;
@@ -165,7 +209,8 @@ window.Studio = (() => {
       if (this.controls) {
         const [minus,plus,fit,hand] = this.controls;
         fit.textContent = Math.round(100*this.zoom)+'%';
-        minus.disabled = hand.disabled = this.zoom <= 1.0001;
+        minus.disabled = this.zoom <= 1.0001;
+        hand.disabled = !this.hooks.freePan && minus.disabled;
         plus.disabled = this.zoom >= 11.999;
         hand.setAttribute('aria-pressed',String(this.pan));
       }

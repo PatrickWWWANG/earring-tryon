@@ -12,6 +12,7 @@ const publicFiles = [
   'index.html',
   'studio/style.css',
   'studio/app.js',
+  'studio/hit.js',
   'studio/fit.js',
   'studio/old-model.js',
   'studio/segment.js',
