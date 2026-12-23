@@ -27,7 +27,7 @@ test('The model is pinned, bounded, and has both resolutions with shared packed 
     assert.equal(digest(bytes), hash);
   }
   const wasm = fs.readFileSync(path.join(dir, '../segmentation/ort-wasm-simd-threaded.wasm'));
-  assert.ok(fs.readFileSync(path.join(dir,'worker.js'),'utf8').includes(digest(wasm)));
+  assert.ok(fs.readFileSync(path.join(dir,'../../lama-assets.js'),'utf8').includes(digest(wasm)));
 });
 
 test('Disconnected chains stay on one ear, separated lobes get distinct square crops', () => {

@@ -16,6 +16,7 @@
   let applying = null, hover = null, pending = false, drag = null, slider = null;
   let paintCache = {}, prepared, covered, protectedArea, zone;
   let lamaJob = null, lamaCache = null, lamaError = '';
+  let modelStorage = null, storageRequest = 0, clearingModel = false;
   let measuring = null, tapIntent = null, reposition = false, coverage = false;
   const brushes = {
     repair:'这里暂时隐藏新耳饰。涂抹旧饰进行修补，用「恢复」擦掉修补。打开「显示笔迹」查看自动和手动范围。',
@@ -180,6 +181,7 @@
     panel = 'styles';
     view.fit(width,height);
     window.scrollTo(0,0);
+    refreshModelStorage();
     if (!demo) autoPlace();
     else { stopCutout(); fitPiece(first); }
   }
@@ -392,7 +394,77 @@
     const job=lamaJob;
     lamaJob=null;
     job.abort();
+    refreshModelStorage();
   }
+
+  function bytesLabel(bytes, estimate=false) {
+    if (!bytes) return '0 MB';
+    if (bytes<1000000) return Math.ceil(bytes/1000)+' KB';
+    return (estimate ? Math.ceil(bytes/1000000) : (bytes/1000000).toFixed(1))+' MB';
+  }
+
+  function modelStatus() {
+    if (clearingModel) return '正在清理模型缓存…';
+    if (!modelStorage) return '正在查看本机缓存…';
+    if (!modelStorage.available) return '本机暂时无法保存模型，增强可能需要重新下载。';
+    if (!modelStorage.missing) return '模型已就绪';
+    const amount=(modelStorage.count ? '还需下载约 ' : '需下载约 ')+bytesLabel(modelStorage.missing,true);
+    return modelStorage.writable===false ? amount+'。暂时无法缓存，可临时加载。' : amount;
+  }
+
+  function setClearPrompt(open) {
+    $('lamaClearPrompt').hidden=!open;
+    $('lamaClear').hidden=open;
+    $('lamaClear').setAttribute('aria-expanded',String(open));
+    if (open) $('lamaClearCancel').focus();
+  }
+
+  function updateModelStorage() {
+    const available=modelStorage?.available;
+    const canClear=available && modelStorage.stored>0 && !clearingModel && !lamaJob;
+    if (!canClear) setClearPrompt(false);
+    $('lamaClear').disabled=!canClear;
+    $('lamaStored').textContent=available ? '已缓存 '+bytesLabel(modelStorage.stored) : '';
+    const partial=available && modelStorage.count && modelStorage.missing;
+    $('lamaStorageStatus').textContent=lamaJob ? '正在增强，完成后更新用量。'
+      : (partial ? '已保存 '+modelStorage.count+'/'+modelStorage.needed+' 个文件，' : '')+modelStatus();
+  }
+
+  // Query metadata only on lifecycle events, never during redraw or a gesture.
+  // A suspended WebView may resolve an old request after a newer clear or run.
+  async function refreshModelStorage() {
+    const request=++storageRequest;
+    if (clearingModel || lamaJob) { updateModelStorage(); return; }
+    let info;
+    try { info=await window.TryLama?.storage?.(base || null); }
+    catch { /* Inference can still use the network when storage is denied. */ }
+    if (request!==storageRequest) return;
+    modelStorage=info || {available:false};
+    updateModelStorage();
+    updateLama();
+  }
+
+  $('lamaClear').onclick=()=>setClearPrompt(true);
+  $('lamaClearCancel').onclick=()=>{ setClearPrompt(false); $('lamaClear').focus(); };
+  $('guideBox').addEventListener('close',()=>setClearPrompt(false));
+  $('lamaClearConfirm').onclick=async()=>{
+    if (clearingModel || lamaJob || $('lamaClearPrompt').hidden || $('lamaClear').disabled) return;
+    clearingModel=true;
+    storageRequest++;
+    updateModelStorage();
+    updateLama();
+    try {
+      await TryLama.clearStorage();
+      modelStorage=null;
+      notify('已清理增强修补模型缓存。');
+    } catch {
+      notify('暂时无法清理模型缓存，请稍后重试。');
+    } finally {
+      clearingModel=false;
+      updateLama();
+      refreshModelStorage();
+    }
+  };
 
   function updateLama() {
     const tools=$('lamaTools');
@@ -404,7 +476,7 @@
     const result=currentLama();
     const available=typeof AbortController==='function' && window.TryLama?.available() && typeof TryEngine.enhance==='function';
     $('lamaRun').hidden=!!result || !available;
-    $('lamaRun').disabled=!!segmenting || !!locating || busy;
+    $('lamaRun').disabled=!!segmenting || !!locating || busy || clearingModel;
     $('lamaRun').textContent=lamaError ? '重试增强':'增强修补';
     $('lamaCancel').hidden=true;
     $('lamaChoice').hidden=!result;
@@ -412,10 +484,14 @@
       press($('lamaStandard'),state.lama!==result.key);
       press($('lamaEnhanced'),state.lama===result.key);
     }
-    const message=result ? '切换对比，保存当前效果'
+    const compareHint=modelStorage?.available && !modelStorage.missing
+      ? '模型已就绪 · 切换对比，保存当前效果'
+      : modelStorage?.writable===false ? '已完成增强，模型未完整缓存，下次可能需要重新下载。'
+      : '切换对比，保存当前效果';
+    const message=result ? compareHint
       : !available ? '此设备暂不支持增强，已使用标准修补。'
       : segmenting || locating ? '正在处理照片，完成后可增强修补。'
-      : lamaError || '本机处理 · 首次下载约 '+TryLama.sizeMB+' MB';
+      : lamaError+modelStatus();
     if ($('lamaStatus').textContent!==message) $('lamaStatus').textContent=message;
   }
 
@@ -429,10 +505,14 @@
   $('lamaEnhanced').onclick=()=>{ if (currentLama()) selectRepair(lamaCache.key); };
   $('lamaCancel').onclick=()=>{ stopLama(); sync(); };
   window.addEventListener('pagehide',()=>{ if (lamaJob) { stopLama(); sync(); } });
+  window.addEventListener('pageshow',event=>{ if (event.persisted) refreshModelStorage(); });
+  document.addEventListener('visibilitychange',()=>{ if (!document.hidden) refreshModelStorage(); });
   $('lamaRun').onclick=async()=>{
-    if (!prepared || lamaJob || currentLama() || busy || segmenting || locating ||
+    if (!prepared || lamaJob || clearingModel || currentLama() || busy || segmenting || locating ||
         document.querySelector('dialog[open]') || !window.TryLama?.available()) return;
     const job=lamaJob=new AbortController();
+    storageRequest++;
+    updateModelStorage();
     lamaError='';
     $('lamaRun').hidden=true;
     $('lamaCancel').hidden=false;
@@ -455,6 +535,8 @@
       const detail=/[\u4e00-\u9fff]/.test(error?.message) ? error.message : '增强失败。';
       lamaError=detail+'已保留标准修补。';
       sync();
+    } finally {
+      if (!job.signal.aborted) refreshModelStorage();
     }
   };
 
@@ -1242,7 +1324,11 @@
     });
   }
   document.querySelectorAll('[data-close]').forEach(b=>b.onclick=()=>b.closest('dialog').close());
-  $('help').onclick=()=>$('guideBox').showModal();
+  $('help').onclick=()=>{
+    refreshModelStorage();
+    $('guideBox').showModal();
+    $('guideBox').scrollTop=0;
+  };
   $('demo').onclick=()=>{ $('guideBox').close();loadDemo(); };
   const pick=(control,input,product)=>{
     $(control).onclick=()=>$(input).click();

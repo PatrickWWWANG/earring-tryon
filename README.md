@@ -26,7 +26,11 @@ The editor can search overlapping crops, compensate for low contrast and retry r
 
 Standard removal runs automatically. If a repair mask exists, choose the enhancement button to run [LaMa](./studio/assets/lama/NOTICE.txt) on the device. Switch between standard and enhanced previews before saving. If detection misses a piece, paint it in the retouch panel first. Only the most recent enhanced patch stays in memory. Replacing a portrait or changing the removal mask may require another run.
 
-The first run requests up to about 70 MB of static assets over HTTPS, including the shared runtime. Use Wi-Fi if possible. The site never sends a portrait, crop or mask to a server. The browser controls cache retention. An unsupported device, a failed download, a timeout or cancellation leaves the standard result available. The model estimates hidden content. Inspect earlobe edges, overlapping strands and large occlusions before export.
+The first enhancement loads about 70 MB over HTTPS, including the shared runtime. Use Wi-Fi if possible. The site never sends a portrait, crop or mask to a server. An unsupported device, a failed download, a timeout or cancellation leaves the standard result available. The model estimates hidden content. Inspect earlobe edges, overlapping strands and large occlusions before export.
+
+The Help panel shows the estimated download, bytes saved on this device and an option to clear just the enhancement model. Clearing keeps the current preview and jewelry box. A later attempt reuses complete, verified files and restarts any unfinished file. Only missing, changed or corrupt files need to be fetched. This applies to the model package. The editor and its scripts still need to load.
+
+The model cache is local to this site and browser. Opening the link in another app, switching domains or clearing site data can require another download. WeChat or the OS can evict data under storage pressure. If local storage is unavailable, enhancement can still run with temporary downloads. Keep separate backups of saved jewelry.
 
 ### Moving and zooming
 

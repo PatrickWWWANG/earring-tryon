@@ -178,7 +178,8 @@
       const url = new URL('assets/lama/worker.js', script);
       url.search = new URL(script).search;
       const worker = new root.Worker(url, { type: 'module' });
-      let closed = false;
+      const downloads = new AbortController();
+      let closed = false, assets;
       // Bound stalls independently of overall time on a slow first download.
       let stall;
       const expire = () => finish(new Error('本机增强超时。'));
@@ -192,6 +193,7 @@
       function finish(error, output) {
         if (closed) return;
         closed = true;
+        downloads.abort();
         clearTimeout(timeout);
         clearTimeout(stall);
         signal?.removeEventListener('abort', abort);
@@ -201,27 +203,41 @@
       }
       signal?.addEventListener('abort', abort, { once: true });
       worker.onmessageerror = worker.onerror = () => finish(new Error('本机增强加载失败。'));
-      worker.onmessage = ({ data }) => {
+      worker.onmessage = async ({ data }) => {
         if (closed) return;
         heartbeat();
-        if (data?.message) onProgress?.(data.message);
+        if (data?.asset) {
+          try {
+            if (!assets) assets = root.TryLamaAssets.connect(version, side, downloads.signal,
+              message => { if (!closed) onProgress?.(message); });
+            const bytes = await (await assets).read(data.asset);
+            if (!closed) {
+              heartbeat();
+              worker.postMessage({ asset: data.asset, bytes }, [bytes]);
+            }
+          } catch (error) { finish(error); }
+        } else if (data?.message) onProgress?.(data.message);
         else if (data?.output?.length === inputs.length) finish(null, data.output);
         else finish(Object.assign(new Error(data?.error || '增强结果异常。'), { retry: data?.retry }));
       };
       try {
-        worker.postMessage({ inputs, side, version }, inputs.flatMap(t => [t.image.buffer, t.mask.buffer]));
+        worker.postMessage({ inputs, side }, inputs.flatMap(t => [t.image.buffer, t.mask.buffer]));
       } catch (error) { finish(error); }
     });
+  }
+
+  function smallGraph(base) {
+    // Some WebViews report no RAM. Use the smaller graph for large originals
+    // on those devices and for small CPU budgets. Avoid user-agent guesses.
+    const { deviceMemory, hardwareConcurrency } = root.navigator;
+    return deviceMemory <= 3 || hardwareConcurrency <= 2 ||
+      (!deviceMemory && base && base.width * base.height > 12000000);
   }
 
   async function run(base, mask, options = {}) {
     if (!available()) throw new Error('此设备暂不支持增强。');
     const boxes = bounds(base, mask);
-    // Some WebViews report no RAM. Use the smaller graph for large originals
-    // on those devices and for small CPU budgets. Avoid user-agent guesses.
-    const { deviceMemory, hardwareConcurrency } = root.navigator;
-    const low = deviceMemory <= 3 || hardwareConcurrency <= 2 ||
-      (!deviceMemory && base.width * base.height > 12000000);
+    const low = smallGraph(base);
     async function attempt(side) {
       if (options.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
       const inputs = boxes.map(b => prepare(base, mask, b, side));
@@ -237,6 +253,10 @@
     }
   }
 
-  root.TryLama = Object.freeze({ available, run, sizeMB: 70 });
+  root.TryLama = Object.freeze({
+    available, run, sizeMB: 70,
+    storage: base => root.TryLamaAssets.storage(version, smallGraph(base) ? 160 : 256),
+    clearStorage: () => root.TryLamaAssets.clearStorage()
+  });
   if (typeof module === 'object' && module.exports) module.exports = { bounds, prepare, restore, version };
 })(globalThis);

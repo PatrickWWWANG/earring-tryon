@@ -1,25 +1,16 @@
 // One disposable module worker, one single-threaded WASM heap, no network inputs.
 import * as ort from '../segmentation/ort.wasm.bundle.min.js';
 
-const wasm = '4b884c203b0fa48d057be3332c65513ff85aa3c5bddd6946acc0fab7ecda001d';
 const progress = message => self.postMessage({ message });
+const pending = new Map();
 
-async function read(file, [length, hash]) {
-  const url = new URL(file, import.meta.url);
-  if (hash !== wasm) url.searchParams.set('v', hash.slice(0, 16));
-  for (const cache of ['force-cache', 'reload']) {
-    const response = await fetch(url, {
-      cache, mode: 'same-origin', redirect: 'error', credentials: 'same-origin'
-    }).catch(() => null);
-    if (!response?.ok) throw new Error('模型下载失败，请检查网络。');
-    const bytes = await response.arrayBuffer();
-    if (length && bytes.byteLength !== length) continue;
-    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
-    if (Array.from(digest, x => x.toString(16).padStart(2, '0')).join('') === hash) {
-      return new Uint8Array(bytes);
-    }
-  }
-  throw new Error('模型文件校验失败，请重试。');
+// The page handles storage and verification. A rejected read terminates
+// this disposable worker, so only successful transfers need a reply.
+function read(file) {
+  return new Promise(resolve => {
+    pending.set(file, resolve);
+    self.postMessage({ asset: file });
+  });
 }
 
 // Each group of 64 coefficients has its own FP32 scale. Reuse one set of
@@ -84,14 +75,12 @@ async function forward(stage, session, feeds, previous, side) {
   return output;
 }
 
-async function predict({ inputs, side, version }) {
+async function predict({ inputs, side }) {
   progress('正在加载本机运行环境…');
-  const raw = await read('manifest.json', [0, version]);
-  const { files } = JSON.parse(new TextDecoder().decode(raw));
   ort.env.wasm.numThreads = 1;
   ort.env.wasm.proxy = false;
   ort.env.logLevel = 'error';
-  ort.env.wasm.wasmBinary = await read('../segmentation/ort-wasm-simd-threaded.wasm', [14848852, wasm]);
+  ort.env.wasm.wasmBinary = await read('ort-wasm-simd-threaded.wasm');
   const activations = inputs.map(({ image, mask }) => [
     new ort.Tensor('float32', image, [1, 3, side, side]),
     new ort.Tensor('float32', mask, [1, 1, side, side])
@@ -99,11 +88,11 @@ async function predict({ inputs, side, version }) {
   const stages = ['encode', 'block', 'decode'];
   const names = ['encode.bin', ...Array.from({ length: 6 }, (_, i) => 'block-' + i + '.bin'), 'decode.bin'];
   // At most one compressed shard in flight in addition to the one being used.
-  const load = i => read(names[i], files[names[i]]).catch(error => ({ error }));
+  const load = i => read(names[i]);
   let next = load(0), group = 0, done = 0;
   for (const stage of stages) {
     const graph = stage + '-' + side + '.onnx';
-    const session = await ort.InferenceSession.create(await read(graph, files[graph]), {
+    const session = await ort.InferenceSession.create(await read(graph), {
       executionProviders: ['wasm'], enableCpuMemArena: false
     });
     const feeds = {}, weights = [];
@@ -114,9 +103,7 @@ async function predict({ inputs, side, version }) {
         weights.push(feeds[name]);
       }
       for (let shard = 0; shard < (stage === 'block' ? 6 : 1); shard++) {
-        progress('正在加载模型 ' + (group + 1) + '/' + names.length + '…');
         const bytes = await next;
-        if (bytes.error) throw bytes.error;
         next = ++group < names.length ? load(group) : null;
         let offset = 0;
         for (let i = 0; i < (stage === 'block' ? 3 : 1); i++) {
@@ -140,6 +127,12 @@ async function predict({ inputs, side, version }) {
 }
 
 self.onmessage = async ({ data }) => {
+  if (data.asset) {
+    const accept = pending.get(data.asset);
+    pending.delete(data.asset);
+    accept?.(new Uint8Array(data.bytes));
+    return;
+  }
   try {
     const output = await predict(data);
     self.postMessage({ output }, output.map(a => a.buffer));

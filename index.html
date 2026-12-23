@@ -31,6 +31,8 @@
   <script defer src="studio/audit.js"></script>
   <script defer src="studio/export.js"></script>
   <script defer src="studio/hit.js"></script>
+  <script defer src="studio/lama-store.js"></script>
+  <script defer src="studio/lama-assets.js"></script>
   <script defer src="studio/lama.js"></script>
   <script defer src="studio/app.js"></script>
 </head>
@@ -206,13 +208,30 @@
   <input id="productFile" type="file" accept="image/*" hidden>
   <dialog id="guideBox" aria-labelledby="guideTitle">
     <div class="line"><h2 id="guideTitle">如何试戴耳饰</h2><button data-close class="icon" aria-label="关闭"><i data-icon="close"></i></button></div>
+    <section id="lamaStorage" aria-labelledby="lamaStorageTitle">
+      <div class="line">
+        <div>
+          <b id="lamaStorageTitle">增强修补模型</b>
+          <p id="lamaStored"></p>
+        </div>
+        <button id="lamaClear" class="outline" aria-controls="lamaClearPrompt" aria-expanded="false" disabled>清理缓存</button>
+      </div>
+      <p id="lamaStorageStatus" role="status">正在查看本机缓存…</p>
+      <div id="lamaClearPrompt" hidden>
+        <p id="lamaClearText">清理后，下次增强可能需要重新下载。当前试戴效果和首饰盒都会保留。</p>
+        <div class="row">
+          <button id="lamaClearCancel" class="outline">取消</button>
+          <button id="lamaClearConfirm" class="primary" aria-describedby="lamaClearText">确认清理</button>
+        </div>
+      </div>
+    </section>
     <ol>
       <li><b>选两张照片。</b>选择一张露出耳垂的人像和一张耳饰照片，先选哪张都可以。商品图背景复杂时会自动启用 AI 抠图。尽量选耳饰突出、无遮挡的照片，也可以直接试戴示例款。</li>
       <li><b>自动试戴。</b>系统会在本机定位耳垂、修补识别到的旧饰，并为新耳饰匹配光线和角度。首次使用 AI 抠图需要加载约 20 MB 的文件，照片不会上传。满意后点「保存」。按住「原图」可对比。</li>
       <li><b>移动和缩放。</b>单指拖动照片，耳饰随照片一起移动。按住耳饰拖动，只移动这只耳饰。双指可缩放或平移，点「回中」恢复视图。移动画面不会裁剪成图。</li>
       <li><b>按需微调。</b>也可以在「手动调整」中选「点选位置」，再点一下耳洞。用「编辑抠图」切换左右款、修边或重新标记耳针。到「手动调整」可关闭光线和角度匹配、加戴另一只或校准尺寸。</li>
       <li><b>精修局部。</b>识别到原有耳饰后会自动修补，可随时关闭。若有遗漏，到「局部精修」中用「去旧饰」补涂，用「遮挡」让耳饰藏到发丝后。需要严格保护的部位可用「保护区」标出。</li>
-      <li><b>增强修补。</b>如果耳垂或发丝不自然，可点「增强修补」在本机处理。首次下载建议使用无线网络。切换「标准」和「增强」对比，保存时使用当前效果。改动去旧饰范围后需要重新增强。</li>
+      <li><b>增强修补。</b>如果耳垂或发丝不自然，可点「增强修补」在本机处理。首次下载建议使用无线网络。下载中断后再次增强，会复用已缓存的文件。微信或系统清理缓存后可能需要重新下载。切换「标准」和「增强」对比，保存时使用当前效果。改动去旧饰范围后需要重新增强。</li>
       <li><b>逐像素校验。</b>保存前会检查原尺寸 PNG，只有新耳饰可见部分和已启用的旧饰修补区允许变化。基准是浏览器解码后、不透明的标准色彩空间人像。</li>
     </ol>
     <div class="line"><button class="plain" id="demo">恢复示例人像</button><button class="primary" data-close>知道了</button></div>

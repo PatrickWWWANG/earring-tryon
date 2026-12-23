@@ -108,6 +108,14 @@ aside { min-width:0 }
 #lamaTools #lamaRun { color:#81521d; background:var(--cream); border-color:#ebd8bd }
 #lamaChoice { flex:0 0 128px }
 #lamaChoice button[aria-pressed=true] { color:#81521d; font-weight:600 }
+#lamaStorage { margin-top:14px; padding:12px 14px; border-radius:14px; background:var(--tint); font-size:13px; color:var(--muted); line-height:1.6 }
+#lamaStorage .line { gap:10px }
+#lamaStorageTitle { font-size:14px }
+#lamaStorage button { min-height:44px; padding:0 13px; font-size:13px }
+#lamaStorage .outline { background:white; color:var(--ink) }
+#lamaStorageStatus { margin-top:4px; color:#81521d }
+#lamaClearPrompt { border-top:1px solid var(--rule); padding-top:10px; margin-top:10px }
+#lamaClearPrompt .row { margin-top:10px; justify-content:flex-end }
 .match-row { margin-top:16px; color:#805620 }
 .segment-row { gap:9px; margin:9px 0 }
 #aiHint { font-size:12px; color:var(--muted); text-align:right }

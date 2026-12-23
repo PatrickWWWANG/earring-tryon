@@ -18,6 +18,8 @@ const publicFiles = [
   'studio/drop-model.js',
   'studio/hoop.js',
   'studio/segment.js',
+  'studio/lama-store.js',
+  'studio/lama-assets.js',
   'studio/lama.js',
   'studio/assets/lama/worker.js',
   'studio/assets/lama/NOTICE.txt',
@@ -102,6 +104,18 @@ function inspectOutput(dir, name = '.') {
   }
 }
 
+// Supply the small model inventory with the page scripts. Opening the help
+// panel can now calculate remaining bytes without fetching any model files.
+const loader = 'studio/lama-assets.js';
+const manifest = fs.readFileSync(assets.get('studio/assets/lama/manifest.json'), 'utf8');
+const version = createHash('sha256').update(manifest).digest('hex');
+if (!fs.readFileSync(assets.get('studio/lama.js'), 'utf8').includes(version)) {
+  throw new Error('Model manifest and client version do not match.');
+}
+const sourceLoader = fs.readFileSync(assets.get(loader), 'utf8');
+const builtLoader = sourceLoader.replace('const embedded = null;', 'const embedded = ' + JSON.stringify(manifest) + ';');
+if (sourceLoader === builtLoader) throw new Error('Failed to embed the model inventory.');
+
 inspectOutput(output);
 for (const [name, source] of assets) {
   const target = checkedPath(output, name);
@@ -112,13 +126,15 @@ for (const [name, source] of assets) {
     const page = fs.readFileSync(source, 'utf8').replace(
       /(?:src|href)="(studio\/[\w./-]+\.(?:css|js))"/g, (attribute, file) => {
         if (!assets.has(file)) throw new Error('Missing page asset: ' + file);
-        const hash = createHash('sha256').update(fs.readFileSync(assets.get(file)));
+        const hash = createHash('sha256').update(file === loader ? builtLoader : fs.readFileSync(assets.get(file)));
         // The parent script forwards its version to its lazy worker.
         if (file === 'studio/lama.js') hash.update(fs.readFileSync(assets.get('studio/assets/lama/worker.js')));
         const digest = hash.digest('hex');
         return attribute.slice(0, -1) + '?v=' + digest.slice(0, 12) + '"';
       });
     fs.writeFileSync(target, page);
+  } else if (name === loader) {
+    fs.writeFileSync(target, builtLoader);
   } else {
     fs.copyFileSync(source, target);
   }
