@@ -137,6 +137,84 @@
     return coeff[i] * r + coeff[i + 1] * g + coeff[i + 2] * b + coeff[i + 3];
   }
 
+  // Saliency at 320 px can both bridge two separate chains and entirely
+  // miss a link narrower than one model pixel. Use evidence from the
+  // original *opaque* product only. Preserve colors for manual restoration.
+  function refineChains(source, data) {
+    const {width:w, height:h, data:src} = source;
+    const metal = new Uint32Array(4096), backdrop = new Uint32Array(4096);
+    const foreground = new Uint32Array(4096);
+    // Pool similar shades in a 16 x 16 x 16 RGB histogram.
+    const bin = i => ((src[i] & 240) << 4) | (src[i+1] & 240) | (src[i+2] >> 4);
+    const warm = i => {
+      const r = src[i], g = src[i+1], b = src[i+2];
+      return r >= 110 && g >= 68 && r >= g - 4 && g - b >= Math.max(26, (r-g)*0.65);
+    };
+    let anchors = 0, outside = 0;
+    for (let i = 0; i < data.length; i += 4) {
+      if (src[i+3] !== 255) continue;
+      if (!data[i+3]) {
+        backdrop[bin(i)]++;
+        outside++;
+      } else if (data[i+3] >= 192) {
+        foreground[bin(i)]++;
+        if (warm(i)) {
+          metal[bin(i)]++;
+          anchors++;
+        }
+      }
+    }
+    if (outside < w*h*0.1 || anchors < 24) return;
+    const common = Math.max(12, outside * 0.0003);
+    // Protect shades disproportionately concentrated on the object, e.g.
+    // a gemstone that shares its color with a few marks on the fabric.
+    const enrichment = 3 * (w*h - outside) / outside;
+    // Each bit records a separate constraint. A one-sided color match
+    // cannot grow an isolated fleck or extend a chain past a terminal bead.
+    const gold = 1, background = 2, above = 4, below = 8;
+    const flags = new Uint8Array(w*h);
+    for (let p = 0, i = 0; p < flags.length; p++, i += 4) {
+      if (src[i+3] !== 255) continue;
+      const k = bin(i);
+      if (warm(i) && metal[k] >= 3 && metal[k] * 3 > backdrop[k]) {
+        flags[p] = gold;
+        if (data[i+3] >= 192) flags[p] |= above | below;
+      } else if (backdrop[k] >= common && !metal[k] && src[i+1] > 24 &&
+                 foreground[k] <= backdrop[k] * enrichment) {
+        flags[p] = background;
+      }
+    }
+    // Follow vertical and diagonal links down from the head and back up
+    // from the lower ornament. No added pixels outside that intersection.
+    for (let y = 1; y < h; y++) {
+      for (let p = y*w + 1; p < (y+1)*w - 1; p++) {
+        if ((flags[p] & gold) && ((flags[p-w-1] | flags[p-w] | flags[p-w+1]) & above)) {
+          flags[p] |= above;
+        }
+      }
+    }
+    for (let y = h-2; y >= 0; y--) {
+      let left = -1;
+      for (let p = y*w + 1; p < (y+1)*w - 1; p++) {
+        if (!(flags[p] & gold)) continue;
+        if ((flags[p+w-1] | flags[p+w] | flags[p+w+1]) & below) flags[p] |= below;
+        if ((flags[p] & (above | below)) !== (above | below)) continue;
+        data[4*p+3] = 255;
+        // A hole needs backdrop samples on multiple rows, bounded by
+        // supported gold on both sides. Keep small glints and dark gems.
+        if (left >= 0 && y > 0 && p-left >= 4) {
+          for (let q = left+1; q < p; q++) {
+            if ((flags[q-w] & flags[q] & flags[q+w]) === background &&
+                (flags[q-1] === background || flags[q+1] === background)) {
+              data[4*q+3] = 0;
+            }
+          }
+        }
+        left = p;
+      }
+    }
+  }
+
   function refine(source, rgb, mask) {
     if (!normalize(mask)) return null;
     const { width, height } = source;
@@ -169,6 +247,7 @@
         if (data[i + 3] >= 64) kept++;
       }
     }
+    if (kept >= 6) refineChains(source, data);
     return kept >= 6 ? { width, height, data } : null;
   }
 

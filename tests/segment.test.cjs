@@ -160,3 +160,114 @@ test('real U²-NetP and WASM extract a hoop on a textured surface without upload
   assert.ok(soft > 0);
   assert.equal(result.data[(300 * source.width + 210) * 4 + 3], 0);
 });
+
+// A generated pendant on wavy fabric. The left, center and right links are
+// one, three and five pixels wide. The left one is narrower than a model cell.
+function chandelier(width = 768, height = 960) {
+  const data = new Uint8ClampedArray(width * height * 4);
+  const truth = new Uint8Array(width * height);
+  for (let y = 0, i = 0; y < height; y++) {
+    for (let x = 0; x < width; x++, i += 4) {
+      const u = x - width/2, v = y;
+      const stud = Math.hypot(u,v-116);
+      const arc = Math.hypot(u,(v-320)*1.5);
+      const arch = v <= 320 && arc > 125 && arc < 146;
+      const post = Math.abs(u) <= 4 && v >= 145 && v <= 238;
+      let strand = false, bead = false, gem = false;
+      for (const k of [-1,0,1]) {
+        const axis = u - 135*k, start = k ? 312 : 230;
+        const end = k ? 708 : 840;
+        if (Math.abs(axis) <= (k + 1) && v >= start && v < end) strand = true;
+        const d = Math.min(Math.hypot(axis, v - end), Math.hypot(axis, v - start));
+        if (d < 26) bead = true;
+        if (d < 17) gem = true;
+      }
+      const type = stud < 26 || gem ? 3 : bead || stud < 39 || arch || post ? 2 : strand ? 1 : 0;
+      const grain = 85 + 37*Math.sin(0.035*x + 0.7*Math.sin(0.07*y)) + 14*Math.cos(y*0.08);
+      const glint = 35 * Math.sin(0.08*x + 0.15*y);
+      data[i] = type === 3 ? 85 : type ? 210+glint : grain;
+      data[i+1] = type === 3 ? 5 : type ? 163+glint : grain+27;
+      data[i+2] = type === 3 ? 22 : type ? 62+glint : grain+53;
+      data[i+3] = 255;
+      truth[i/4] = type;
+    }
+  }
+  return {source:{width,height,data},truth};
+}
+
+test('real U²-NetP retains all three fine gold links and dark red stones on fabric', async () => {
+  const { source, truth } = chandelier();
+  const { infer } = await import('../studio/assets/segmentation/worker.js');
+  const rgb = prepare(source);
+  const raw = await infer(rgb, name => new Uint8Array(fs.readFileSync(path.join(assets, name))));
+  const result = refine(source, rgb, raw);
+  assert.ok(result);
+  const count = [0, 0, 0, 0], visible = [0, 0, 0, 0];
+  for (let p = 0; p < truth.length; p++) {
+    const label = truth[p];
+    count[label]++;
+    if (result.data[p*4+3] >= 128) visible[label]++;
+  }
+  assert.ok(visible[0] < 0.001 * count[0], 'little fabric remains');
+  assert.ok(visible[1] > 0.98 * count[1], 'most strand pixels survive');
+  assert.ok(visible[2] > 0.97 * count[2], 'gold stays intact');
+  assert.ok(visible[3] > 0.99 * count[3], 'preserve dark stones');
+  const thin = source.width / 2 - 135;
+  for (let y = 350; y < 675; y++) {
+    const offset = (y*source.width + thin)*4;
+    assert.ok(result.data[offset+3] >= 200, 'the left chain is continuous');
+    assert.equal(result.data[offset-1], 0, 'the chain does not expand');
+    assert.equal(result.data[offset+7], 0);
+  }
+});
+
+test('coarse saliency cannot bridge empty spaces or grow a disconnected metal fleck', () => {
+  const { source } = chandelier();
+  const { data, width } = source;
+  const alpha = (x, y) => (y*width + x)*4 + 3;
+  const center = width / 2;
+  const left = center - 135;
+  // Two false positives with the same color as the center of the product.
+  // One is disconnected and the other extends down from a single anchor.
+  for (let y = 332; y < 401; y++) {
+    data.set([210, 163, 62, 255], alpha(28, y)-3);
+    data.set([210, 163, 62, 255], alpha(left - 10, y)-3);
+  }
+  const saved = data.slice();
+  const mask = new Float32Array(320*320);
+  // The entire bottom is predicted solid except for the left chain.
+  for (let y = 96; y < 245; y++) {
+    mask.fill(1, y*320 + (y > 112 && y < 219 ? 110 : 95), y*320 + 222);
+  }
+  const result = refine(source, prepare(source), mask);
+  assert.ok(result);
+  assert.deepEqual(source.data, saved);
+  for (let y = 360; y < 401; y++) {
+    assert.equal(result.data[alpha(left,y)], 255);
+    assert.equal(result.data[alpha(left - 10,y)], 0);
+    assert.equal(result.data[alpha(28,y)], 0);
+    assert.equal(result.data[alpha(center + 60,y)], 0);
+  }
+  assert.equal(result.data[alpha(left,708)], 255, 'ruby is still opaque');
+});
+
+test('color found occasionally on the backing cannot erase a saturated gemstone', () => {
+  const width = 320, height = 320;
+  const data = new Uint8ClampedArray(width * height * 4);
+  const mask = new Float32Array(width * height);
+  const teal = [12, 80, 73, 255];
+  for (let y = 0, p = 0; y < height; y++) {
+    for (let x = 0; x < width; x++, p++) {
+      const frame = x >= 92 && x <= 228 && y >= 84 && y <= 236;
+      const gold = frame && (x < 100 || x > 220 || y < 92 || y > 228);
+      const stone = Math.hypot(x-160, y-160) < 38;
+      const motif = y < 11 && x < 11;
+      data.set(gold ? [214, 156, 56, 255] : stone || motif ? teal : [98, 114, 128, 255], p*4);
+      mask[p] = Number(frame);
+    }
+  }
+  const source = {width, height, data};
+  const result = refine(source, prepare(source), mask);
+  assert.equal(result.data[(160*width + 160)*4 + 3], 255);
+  assert.equal(result.data[(160*width + 110)*4 + 3], 0);
+});

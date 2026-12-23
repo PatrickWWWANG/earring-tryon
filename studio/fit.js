@@ -111,6 +111,105 @@
       saturation:s.chroma / s.mass };
   }
 
+  // A wide ornamental top and several independently suspended chains give
+  // a different size cue from a solid drop or a hoop. Look for sustained
+  // gaps, not individual bright/dark pixels or the color of a specific gem.
+  const shapes = new WeakMap();
+  function shape(design) {
+    const {image}=design;
+    if (shapes.has(image)) return shapes.get(image);
+    const {width:w,height:h,data}=image;
+    let strands=0, mass=0, gold=0, chroma=0, level=0;
+    for (let y=0,k=0;y<h;y++) {
+      let runs=0, previous=-w, span=0;
+      for (let x=0;x<w;x++,k+=4) {
+        const a=data[k+3]/255;
+        if (a<0.12) continue;
+        const r=data[k],g=data[k+1],b=data[k+2];
+        mass+=a;
+        if (r>g+3 && g>b+12 && r-g<1.6*(g-b)+6 && g>65) {
+          gold+=a;
+          chroma+=a*(r-b);
+          level+=a*g;
+        }
+        if (a<.3) continue;
+        if (x-previous>Math.max(1,w*.055)) runs++;
+        span+=a;
+        previous=x;
+      }
+      if (y>=h*.36 && y<h*.77 && runs>=3 && span<w*.48) strands++;
+    }
+    const tassel=h>w*1.55 && strands>=h*.12;
+    const result={tassel,ratio:clamp(.256+.018*(h/w-2),.25,.295),
+      gold:gold/Math.max(1,mass),chroma:chroma/Math.max(1,gold),level:level/Math.max(1,gold)};
+    shapes.set(image,result);
+    return result;
+  }
+
+  // Infer how much of a bright studio finish to retain. Read the ambient
+  // light on both sides of the drop, excluding the old jewelry. Reflections
+  // change more gradually than the partly occluded background behind it.
+  function finish(base,p,design,fit) {
+    const info=shape(design);
+    if (info.gold<.16 || info.level<114) return null;
+    const unit=finite(p.faceWidth) || Math.min(base.width,base.height)*.44;
+    const length=unit*clamp(design.ratio/.584,.08,.54);
+    const sideLight=dir=>{
+      const light=samples();
+      for (let v=0;v<16;v++) for (let u=0;u<5;u++) {
+        const x=Math.floor(p.x+dir*(.10+.014*u)*unit);
+        const y=Math.floor(p.y+length*(v+.5)/16);
+        if (x>=0 && x<base.width && y>=0 && y<base.height)
+          measure(light,base.data,4*(y*base.width+x),1);
+      }
+      return light.mass ? percentile(light,.60) : 128;
+    };
+    const left=sideLight(-1),right=sideLight(1);
+    const shade=clamp((105-fit.light)/30)*.67+.33*clamp((156-(left+right)/2)/135);
+    const strength=clamp((info.gold-.16)/.32)*clamp((info.level-114)/60)*
+      clamp((132-info.chroma)/57);
+    if (strength<.02) return null;
+    return {shade,strength,side:clamp((right-left)/145,-1,1)*(p.mirror ? -1:1),
+      falloff:clamp((design.ratio-.08)/.18),anchor:design.anchorY/design.image.height};
+  }
+
+  // Cache separately from the original cutout. Never recolor the jewelry
+  // box, modify a portrait, change coverage or stack adjustments on edits.
+  const finishes=new WeakMap();
+  function appearance(image,profile) {
+    if (!profile) return image;
+    const memo=finishes.get(image);
+    const last=memo?.find(entry=>entry.profile===profile);
+    if (last) return last.result;
+    const {width,height}=image, data=image.data.slice();
+    const {shade,strength,side,falloff,anchor}=profile;
+    for (let y=0,k=0;y<height;y++) {
+      const v=(y+.5)/height;
+      const contact=.085*falloff*clamp(1-Math.abs(v-anchor)/.093);
+      for (let x=0;x<width;x++,k+=4) {
+        if (!data[k+3]) continue;
+        const r=data[k],g=data[k+1],b=data[k+2];
+        // Protect colored stones, enamel, near-white reflections and black
+        // details. A bright pale alloy picks up more of its own body color.
+        const metal=clamp((g-b+5)/21)*clamp((r-g+5)/13)*clamp((g-45)/54)*
+          clamp((160-r+b)/65)*clamp((253-g)/30);
+        const directional=side*((x+.5)/width-.5)*.16;
+        const shadow=strength*(contact+shade*(.045+.048*v*falloff)-directional);
+        const tone=metal*strength*(.38+.62*shade);
+        const luma=.22*r+.7*g+.08*b;
+        const mid=clamp((243-luma)/36);
+        const gain=1-shadow*mid-tone*.165*mid;
+        const color=tone*clamp((133-r+b)/64);
+        data[k]=gain*r+color*((r-luma)*.44+4);
+        data[k+1]=gain*g+color*((g-luma)*.52-12);
+        data[k+2]=gain*b+color*((b-luma)*.53-22);
+      }
+    }
+    const result={width,height,data};
+    finishes.set(image,[{profile,result},...(memo||[]).slice(0,1)]);
+    return result;
+  }
+
   function estimate(base, point, design) {
     const neutral = {light:100, warmth:0, angle:0, widthScale:1};
     if (!valid(base) || !valid(design?.image) || !Number.isFinite(point?.x) ||
@@ -135,10 +234,13 @@
     const turn = clamp((Math.abs(yaw) - 0.08) / 0.92);
     const loss = !side ? 0.16 : side * yaw > 0 ? 0.25 : 0.10;
     const widthScale = Math.round(1000 * (1 - loss * turn**1.5 * (1 - 0.42*piece.gravity))) / 1000;
+    // Multi-strand pieces hang freely even when the fastening is turned.
+    if (shape(design).tassel) return {light,warmth,angle:Math.round(angle*.5),
+      widthScale:side*yaw<=0 ? 1 : Math.round((1-(1-widthScale)*.32)*1000)/1000};
     return { light, warmth, angle, widthScale };
   }
 
-  const api = Object.freeze({ estimate });
+  const api = Object.freeze({ estimate, shape, finish, appearance });
   if (typeof module === 'object' && module.exports) module.exports = api;
   else root.TryFit = api;
 })(globalThis);

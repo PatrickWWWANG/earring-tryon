@@ -275,6 +275,10 @@
       ? 12.92 * value : 1.055 * value ** (1 / 2.4) - 0.055));
   }
 
+  // A shared edge at 127.5 must not alternate between 127 and 128 because
+  // of tiny roundoff differences in the inverse transform.
+  const alphaByte = value => Math.round(value + 1e-8);
+
   // Use separate bounds for each earring so the area between two ears
   // does not automatically become part of the export zone.
   function wholeFrame(width, height, zone, boxes) {
@@ -307,7 +311,144 @@
     return { x, y, width, height, data: new Uint8Array(data) };
   }
 
-  function paintLayer(base, out, authorize, patch, hideMask, layer, masks) {
+  // Area integration for a product reduced to a few dozen portrait pixels.
+  // Weight each source texel by its actual footprint. A one-pixel wire should
+  // contribute even if all the regular grid sample points miss it. Reuse the
+  // same accumulator for every destination pixel, including empty interiors.
+  function productFilter(image, brightness, warmth) {
+    const {width, height, data} = image;
+    const tint = gain => brightness === 1 && gain === 1 ? linear : Float64Array.from(linear,
+      (_, i) => linear[Math.min(255, Math.round(i * brightness * gain))]);
+    const r = tint(1 + warmth / 250), g = tint(1), b = tint(1 - warmth / 250);
+    const sum = {red:0, green:0, blue:0, alpha:0};
+    function add(i, weight) {
+      const a = data[i + 3] * weight;
+      sum.alpha += a;
+      sum.red += a * r[data[i]];
+      sum.green += a * g[data[i + 1]];
+      sum.blue += a * b[data[i + 2]];
+    }
+    function area(u, v, du, dv) {
+      const l = u - du / 2, t = v - dv / 2, right = u + du / 2, bottom = v + dv / 2;
+      const left = Math.max(0, Math.floor(l)), top = Math.max(0, Math.floor(t));
+      const endX = Math.min(width, Math.ceil(right)), endY = Math.min(height, Math.ceil(bottom));
+      for (let j = top; j < endY; j++) {
+        const row = (Math.min(bottom, j + 1) - Math.max(t, j)) / (du * dv);
+        for (let i = left, k = (j * width + i) * 4; i < endX; i++, k += 4) {
+          if (data[k + 3]) add(k, row * (Math.min(right, i + 1) - Math.max(l, i)));
+        }
+      }
+    }
+    return {sum, add, area};
+  }
+
+  // Under strong reduction a rotated source pixel is narrower than one
+  // output pixel in both directions. Only the small fraction that straddle a
+  // boundary need clipping, against at most one vertical and one horizontal
+  // edge. A clipped quadrilateral has at most six vertices.
+  function rotatedArea({width, height, data}, sx, sy, cos, sin, add) {
+    const ax = sx * cos, ay = sx * sin, bx = -sy * sin, by = sy * cos;
+    const ex = (Math.abs(ax) + Math.abs(bx)) / 2, ey = (Math.abs(ay) + Math.abs(by)) / 2;
+    const du = (Math.abs(cos) + Math.abs(sin)) / (2 * Math.abs(sx));
+    const dv = du * Math.abs(sx) / sy;
+    const full = Math.abs(sx * sy);
+    const polygon = new Float64Array(12), scratch = new Float64Array(12);
+    function clip(input, n, output, axis, sign) {
+      let count = 0, j = n - 2;
+      for (let i = 0; i < n; j = i, i += 2) {
+        const a = .5 - sign * input[j + axis], b = .5 - sign * input[i + axis];
+        if ((a > 0) !== (b > 0)) {
+          const t = a / (a - b);
+          output[count++] = input[j] + t * (input[i] - input[j]);
+          output[count++] = input[j + 1] + t * (input[i + 1] - input[j + 1]);
+        }
+        if (b > 0) {
+          output[count++] = input[i];
+          output[count++] = input[i + 1];
+        }
+      }
+      return count;
+    }
+    function overlap(x, y) {
+      const dx = Math.abs(x), dy = Math.abs(y);
+      if (dx >= .5 + ex || dy >= .5 + ey) return 0;
+      if (dx <= .5 - ex && dy <= .5 - ey) return full;
+      polygon[0] = x - (ax + bx) / 2;
+      polygon[1] = y - (ay + by) / 2;
+      polygon[2] = polygon[0] + ax;
+      polygon[3] = polygon[1] + ay;
+      polygon[4] = polygon[2] + bx;
+      polygon[5] = polygon[3] + by;
+      polygon[6] = polygon[0] + bx;
+      polygon[7] = polygon[1] + by;
+      let n = clip(polygon, 8, scratch, 0, x < 0 ? -1 : 1);
+      n = clip(scratch, n, polygon, 1, y < 0 ? -1 : 1);
+      let twice = 0;
+      for (let i = 0, j = n - 2; i < n; j = i, i += 2) {
+        twice += polygon[j] * polygon[i + 1] - polygon[i] * polygon[j + 1];
+      }
+      return Math.abs(twice) / 2;
+    }
+    return (u, v) => {
+      const left = Math.max(0, Math.floor(u - du)), top = Math.max(0, Math.floor(v - dv));
+      const endX = Math.min(width, Math.ceil(u + du)), endY = Math.min(height, Math.ceil(v + dv));
+      for (let j = top; j < endY; j++) {
+        const x = (j + .5 - v) * bx, y = (j + .5 - v) * by;
+        for (let i = left, k = (j * width + i) * 4; i < endX; i++, k += 4) {
+          if (!data[k + 3]) continue;
+          const d = i + .5 - u;
+          const a = overlap(x + d * ax, y + d * ay);
+          if (a > 0) add(k, a);
+        }
+      }
+    };
+  }
+
+  // Reuse a preview while dragging. Keep spare resolution for rotation and
+  // zoom and only change the reduction bucket at powers of two. The caller
+  // draws this raster onto the original product rectangle to preserve the pin.
+  function previewStep({scale, widthScale = 1}) {
+    const projected = scale * Math.max(1, widthScale);
+    let step = 1;
+    while (step < 2048 && step * projected <= .25) step *= 2;
+    return step;
+  }
+
+  function preview(layer) {
+    const {image, brightness = 1, warmth = 0} = layer;
+    const step = previewStep(layer);
+    if (step === 1) {
+      if (brightness === 1 && !warmth) return image;
+      const data = new Uint8ClampedArray(image.data);
+      for (let i = 0; i < data.length; i += 4) {
+        data[i] = Math.round(data[i] * brightness * (1 + warmth / 250));
+        data[i + 1] = Math.round(data[i + 1] * brightness);
+        data[i + 2] = Math.round(data[i + 2] * brightness * (1 - warmth / 250));
+      }
+      return {width:image.width, height:image.height, data};
+    }
+    const width = Math.ceil(image.width / step), height = Math.ceil(image.height / step);
+    const du = image.width / width, dv = image.height / height;
+    const {sum, area} = productFilter(image, brightness, warmth);
+    const data = new Uint8ClampedArray(width * height * 4);
+    for (let y = 0, k = 0; y < height; y++) {
+      for (let x = 0; x < width; x++, k += 4) {
+        sum.red = sum.green = sum.blue = sum.alpha = 0;
+        area((x + .5) * du, (y + .5) * dv, du, dv);
+        const a = alphaByte(sum.alpha);
+        if (!a) continue;
+        data[k] = encode(sum.red / sum.alpha);
+        data[k + 1] = encode(sum.green / sum.alpha);
+        data[k + 2] = encode(sum.blue / sum.alpha);
+        data[k + 3] = a;
+      }
+    }
+    return {width, height, data};
+  }
+
+  // Export accumulates into a full-size destination. A single-piece preview
+  // reads the clean portrait directly and writes a small, precomposited tile.
+  function paintLayer(base, patch, hideMask, layer, destination) {
     const { image, x, y, anchorX, anchorY, scale, angle = 0, mirror = false,
       brightness = 1, warmth = 0, widthScale = 1 } = layer;
     checkRaster(image, 4);
@@ -315,7 +456,7 @@
         scale <= 0 || widthScale < .5 || widthScale > 1.5 || brightness < 0 || Math.abs(warmth) > 50) {
       throw new Error('耳饰的位置、大小或颜色参数无效。');
     }
-    const sw = image.width, sh = image.height, src = image.data;
+    const sw = image.width, sh = image.height;
     const cos = Math.cos(angle * Math.PI / 180), sin = Math.sin(angle * Math.PI / 180);
     const flip = mirror ? -1 : 1;
     // Approximate the projected width of a piece on a turned ear. The
@@ -331,32 +472,28 @@
     const right = Math.min(base.width, Math.ceil(centerX + radiusX) + 1);
     const top = Math.max(0, Math.floor(centerY - radiusY) - 1);
     const bottom = Math.min(base.height, Math.ceil(centerY + radiusY) + 1);
-    if (right <= left || bottom <= top) return 0;
+    if (right <= left || bottom <= top) return destination ? 0 : null;
+    const pixels = (right - left) * (bottom - top);
+    if (!destination && (pixels > 260000 || sw * sh > 500000)) return null;
+    const {out, authorize, masks} = destination || {};
     const footprint = {
       x: left, y: top, width: right - left, height: bottom - top,
-      data: new Uint8Array((right - left) * (bottom - top))
+      data: destination ? new Uint8Array(pixels) : new Uint8ClampedArray(4 * pixels)
     };
     const box = { left: right, right: -1, top: bottom, bottom: -1 };
-    const tint = gain => brightness === 1 && gain === 1 ? linear : Float64Array.from(linear,
-      (_, i) => linear[Math.min(255, Math.round(i * brightness * gain))]);
-    const redLUT = tint(1 + warmth / 250), greenLUT = tint(1), blueLUT = tint(1 - warmth / 250);
+    const {add, area, sum} = productFilter(image, brightness, warmth);
 
-    // Take more samples when reducing a product photo to retain fine chains.
-    // Premultiply before filtering, so transparent white never adds a halo.
-    const samples = Math.min(128, Math.ceil(1 / Math.min(scale, across)));
+    // Use exact area integration for downsampling and the original bilinear
+    // reconstruction for enlargement or slight rotations near native size.
+    const axisAligned = Math.abs(sin) < 1e-10 || Math.abs(cos) < 1e-10;
+    const reduce = axisAligned && Math.max(scale, across) <= 1 ? area :
+      Math.max(scale, across) <= .5 ? rotatedArea(image, across * flip, scale, cos, sin, add) : null;
+    const samples = reduce ? 1 : Math.ceil(1 / Math.min(scale, across));
     const sampleScale = scale * samples;
     const horizontal = across * samples;
     const du = cos * flip / horizontal, dv = -sin / sampleScale;
     const edgeU = 0.5 / horizontal;
     const edge = 0.5 / sampleScale;
-    let alpha, red, green, blue;
-    function add(k, weight) {
-      const a = src[k + 3] * weight;
-      alpha += a;
-      red += a * redLUT[src[k]];
-      green += a * greenLUT[src[k + 1]];
-      blue += a * blueLUT[src[k + 2]];
-    }
     function sample(u, v) {
       if (u <= -edgeU || v <= -edge || u >= sw + edgeU || v >= sh + edge) return;
       const coverage = Math.min(1, 0.5 + horizontal * Math.min(u, sw - u)) *
@@ -382,36 +519,55 @@
         const dx = px + 0.5 / samples - x;
         const cornerU = anchorX + (cos * dx + sin * dy) * flip / across;
         const cornerV = anchorY + (cos * dy - sin * dx) / scale;
-        alpha = red = green = blue = 0;
-        for (let row = 0; row < samples; row++) {
-          let u = cornerU + row * sin * flip / horizontal;
-          let v = cornerV + row * cos / sampleScale;
-          for (let col = 0; col < samples; col++, u += du, v += dv) sample(u, v);
+        sum.alpha = sum.red = sum.green = sum.blue = 0;
+        if (reduce) {
+          reduce(cornerU, cornerV, 1 / across, 1 / scale);
+        } else {
+          for (let row = 0; row < samples; row++) {
+            let u = cornerU + row * sin * flip / horizontal;
+            let v = cornerV + row * cos / sampleScale;
+            for (let col = 0; col < samples; col++, u += du, v += dv) sample(u, v);
+          }
         }
-        const coverage = Math.round(alpha * visible / (samples * samples));
+        const {alpha, red, green, blue} = sum;
+        const coverage = alphaByte(alpha * visible / (samples * samples));
         if (!coverage) continue;
         const opacity = coverage / 255;
-        const p = py * base.width + px, i = p * 4;
+        const i = (py * base.width + px) * 4;
+        const local = (py - top) * footprint.width + px - left;
         // This decision uses only coverage and the approved stroke mask.
         // A transparent gap remains protected even inside the bounding box.
-        authorize(px, py);
-        footprint.data[(py - top) * footprint.width + px - left] = coverage;
+        if (destination) {
+          authorize(px, py);
+          footprint.data[local] = coverage;
+        }
         box.left = Math.min(box.left, px);
         box.top = Math.min(box.top, py);
         box.right = Math.max(box.right, px);
         box.bottom = Math.max(box.bottom, py);
-        const r = encode(linear[out[i]] * (1 - opacity) + red / alpha * opacity);
-        const g = encode(linear[out[i + 1]] * (1 - opacity) + green / alpha * opacity);
-        const b = encode(linear[out[i + 2]] * (1 - opacity) + blue / alpha * opacity);
-
-        // Compare against the clean plate rather than the unretouched face.
-        // Account for overlapping layers exactly once, including cancellation.
+        // Holes in a repair patch retain the original portrait RGB. Soft
+        // repair strokes are already blended into the patch exactly once.
         let ref = base.data, j = i;
         if (patch && px >= patch.x && py >= patch.y &&
             px < patch.x + patch.width && py < patch.y + patch.height) {
           ref = patch.data;
           j = ((py - patch.y) * patch.width + px - patch.x) * 4;
         }
+        const background = destination ? out : ref, k = destination ? i : j;
+        const r = encode(linear[background[k]] * (1 - opacity) + red / alpha * opacity);
+        const g = encode(linear[background[k + 1]] * (1 - opacity) + green / alpha * opacity);
+        const b = encode(linear[background[k + 2]] * (1 - opacity) + blue / alpha * opacity);
+        if (!destination) {
+          // Coverage is already baked into RGB, so canvas must not blend it
+          // again. Uncovered pixels stay transparent, including masked holes.
+          const target = local * 4;
+          footprint.data[target] = r;
+          footprint.data[target + 1] = g;
+          footprint.data[target + 2] = b;
+          footprint.data[target + 3] = 255;
+          continue;
+        }
+        // Account for overlapping layers exactly once, including cancellation.
         if (ref[j] !== out[i] || ref[j + 1] !== out[i + 1] || ref[j + 2] !== out[i + 2]) changes--;
         if (ref[j] !== r || ref[j + 1] !== g || ref[j + 2] !== b) changes++;
         out[i] = r;
@@ -419,11 +575,22 @@
         out[i + 2] = b;
       }
     }
+    if (!destination) return box.right >= 0 ? footprint : null;
     if (box.right >= 0) {
       masks.footprints.push(footprint);
       masks.boxes.push(box);
     }
     return changes;
+  }
+
+  function proof(base, layer, patch, hideMask) {
+    checkRaster(base, 4);
+    checkMask(hideMask);
+    if (patch) {
+      const memo = patches.get(patch);
+      if (!memo || memo.source !== base.data || memo.stride !== base.width) return null;
+    }
+    return paintLayer(base, patch, hideMask, layer, null);
   }
 
   function render(base, layers, repairMask, hideMask, previewPatch, protectMask, zoneMask) {
@@ -469,8 +636,9 @@
       }
     }
     let changedOnJewelry = 0;
+    const destination = {out:data, authorize, masks};
     for (const layer of layers) {
-      changedOnJewelry += paintLayer(base, data, authorize, patch, hideMask, layer, masks);
+      changedOnJewelry += paintLayer(base, patch, hideMask, layer, destination);
     }
     if (wholeFrame(width, height, masks.zone, masks.boxes)) {
       throw new Error('允许区域不能覆盖整张照片。请缩小耳饰或手动限定耳部范围。');
@@ -505,7 +673,7 @@
     return { changedOutside, changedInside, maxDeltaOutside };
   }
 
-  const api = Object.freeze({ render, repair, verify });
+  const api = Object.freeze({ render, repair, verify, preview, previewStep, proof });
   if (typeof module === 'object' && module.exports) module.exports = api;
   else root.TryEngine = api;
 })(typeof window !== 'undefined' ? window : globalThis);

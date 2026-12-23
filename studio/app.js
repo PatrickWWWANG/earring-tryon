@@ -133,7 +133,9 @@
 
   function fitPiece(item) {
     if (!item.point || !item.autoFit || !window.TryFit) return;
-    const fit=TryFit.estimate(base,{...item.point,faceWidth:state.faceWidth,mirror:item.mirror},item.design);
+    const point={...item.point,faceWidth:state.faceWidth,mirror:item.mirror};
+    const fit=TryFit.estimate(base,point,item.design);
+    item.finish=TryFit.finish(base,point,item.design,fit);
     item.light=fit.light;
     item.angle=fit.angle;
     item.warmth=fit.warmth;
@@ -154,6 +156,7 @@
     }
     if (preview) preview.width = preview.height = 0;
     preview = small;
+    proofs.length = 0;
     base = pixels;
     locating = null;
     const design = demo || !state ? styles[0] : currentStyle();
@@ -222,28 +225,43 @@
       const factor = state.ppm && item.design.lengthMm
         ? state.ppm * item.design.lengthMm / Math.max(1,image.height-anchorY)
         : length / image.height;
-      return {image,anchorX,anchorY,scale:factor*item.size/100,widthScale:item.perspective/100,warmth:item.warmth,
+      return {image:TryFit.appearance(image,item.finish),anchorX,anchorY,scale:factor*item.size/100,widthScale:item.perspective/100,warmth:item.warmth,
         x:item.point.x, y:item.point.y, angle:item.angle,mirror:item.mirror, brightness:item.light/100};
     });
   }
 
   function sprite(layer) {
     const {image,brightness,warmth} = layer;
+    const step = TryEngine.previewStep(layer);
     const last = adjusted.get(image);
-    if (last && last.brightness === brightness && last.warmth === warmth) return last.surface;
-    let surface;
-    if (brightness === 1 && !warmth) surface = makeCanvas(image);
-    else {
-      const data = image.data.slice();
-      for (let i=0; i<data.length; i+=4) {
-        data[i] = Math.round(data[i]*brightness*(1+warmth/250));
-        data[i+1] = Math.round(data[i+1]*brightness);
-        data[i+2] = Math.round(data[i+2]*brightness*(1-warmth/250));
-      }
-      surface = makeCanvas({...layer.image,width:image.width,height:image.height,data});
-    }
-    adjusted.set(image,{surface,brightness,warmth});
+    if (last && last.brightness === brightness && last.warmth === warmth && last.step === step)
+      return last.surface;
+    const surface = makeCanvas(TryEngine.preview(layer));
+    adjusted.set(image,{surface,brightness,warmth,step});
     return surface;
+  }
+
+  // At rest, blend the small ear tiles in the same color space and on the
+  // same source grid as export. Do not repeat the work during pan or zoom.
+  // Keep a bounded cache independent of history and the number of products.
+  const proofs = [];
+  function proofTiles(pieces) {
+    if (drag || applying || slider || coverage || !pieces.length) return null;
+    const tiles = pieces.map((piece,i)=>{
+      const last = proofs[i];
+      if (last && last.base===base && last.prepared===prepared && last.covered===covered &&
+          Object.keys(piece).every(k=>piece[k]===last.piece[k])) return last.tile;
+      const pixels=TryEngine.proof(base,piece,prepared?.patch,covered?.mask);
+      const tile=pixels ? {x:pixels.x,y:pixels.y,surface:makeCanvas(pixels)} : null;
+      proofs[i]={piece,base,prepared,covered,tile};
+      return tile;
+    });
+    proofs.length=pieces.length;
+    if (tiles.some(tile=>!tile)) return null;
+    const [a,b]=tiles;
+    if (b && a.x+a.surface.width>b.x && b.x+b.surface.width>a.x &&
+        a.y+a.surface.height>b.y && b.y+b.surface.height>a.y) return null;
+    return tiles;
   }
 
   function path(ctx,stroke,color) {
@@ -369,15 +387,19 @@
       layer.save();
       layer.setTransform(ctx.getTransform());
       layer.imageSmoothingQuality='high';
-      for (const piece of jewelry()) {
+      const pieces=jewelry();
+      const tiles=proofTiles(pieces);
+      if (tiles) {
+        for (const t of tiles) layer.drawImage(t.surface,t.x,t.y);
+      } else for (const piece of pieces) {
         layer.save();
         layer.translate(piece.x,piece.y);
         layer.rotate(piece.angle*Math.PI/180);
         layer.scale((piece.mirror ? -1:1)*piece.scale*piece.widthScale,piece.scale);
-        layer.drawImage(sprite(piece),-piece.anchorX,-piece.anchorY);
+        layer.drawImage(sprite(piece),-piece.anchorX,-piece.anchorY,piece.image.width,piece.image.height);
         layer.restore();
       }
-      if (covered) {
+      if (covered && !tiles) {
         layer.globalCompositeOperation='destination-out';
         layer.drawImage(covered.surface,covered.mask.x,covered.mask.y);
       }
@@ -480,7 +502,8 @@
       locating=null;
       if (intent==='second' && pending) {
         const mate=selected().design.mate;
-        state.items.push({...selected(),design:mate || selected().design,mirror:mate ? false:!selected().mirror,point:p});
+        state.items.push({...selected(),design:mate || selected().design,finish:null,
+          mirror:mate ? false:!selected().mirror,point:p});
         state.active=1;
       } else {
         selected().point={...selected().point,...p};
@@ -731,6 +754,7 @@
       item.design=two && design.mate && item===right ? design.mate:design;
       if (two && design.mate) item.mirror=false;
       else if (wasPair) item.mirror=item===right;
+      if (!item.autoFit) item.finish=null;
       fitPiece(item);
     }
   }
@@ -753,11 +777,12 @@
 
   function productDesign(product,source,name='自选耳饰') {
     const {width,height,data}=product.image;
+    const shape=TryFit.shape(product);
     const aspect=height/width;
     const hole=!data[(Math.floor(height/2)*width+Math.floor(width/2))*4+3];
     // Without a physical measurement, scale a long drop more generously
     // than a compact stud. A hollow hoop can be wide as well as long.
-    const ratio=clamp(.047+.12*(aspect-1),hole && aspect>.72 ? .145:.043,.295);
+    const ratio=shape.tassel ? shape.ratio : clamp(.047+.12*(aspect-1),hole && aspect>.72 ? .145:.043,.295);
     return {...product,source,name,ratio};
   }
   function useExtracted(source,pair) {
@@ -1057,10 +1082,14 @@
     for (const item of targets()) {
       item.autoFit=$('autoFit').checked;
       if (item.autoFit) fitPiece(item);
-      else Object.assign(item,{light:100,angle:0,warmth:0,perspective:100});
+      else Object.assign(item,{finish:null,light:100,angle:0,warmth:0,perspective:100});
     }
   });
-  $('flip').onclick=()=>change(item=>{item.mirror=!item.mirror;fitPiece(item);});
+  $('flip').onclick=()=>change(item=>{
+    item.mirror=!item.mirror;
+    if (!item.autoFit && item.finish) item.finish={...item.finish,side:-item.finish.side};
+    fitPiece(item);
+  });
   const targets = () => state.linked ? state.items : [selected()];
   $('linked').onchange=()=>change(()=>{state.linked=$('linked').checked;});
   $('reset').onclick=()=>change(()=>targets().forEach(item=>{
@@ -1077,11 +1106,13 @@
       comparison=false;
       for (const item of targets()) {
         item[id]=input.valueAsNumber;
+        // Freeze the current finish and the other sliders. A manual angle
+        // change must not also change the color. The checkbox resets both.
         if (id!=='size') item.autoFit=false;
       }
       sync();
     };
-    input.onchange=input.onblur=()=>{slider=null;};
+    input.onchange=input.onblur=()=>{slider=null;view.draw();};
   }
 
   function loadDemo() {

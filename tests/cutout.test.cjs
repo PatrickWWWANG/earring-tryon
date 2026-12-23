@@ -153,6 +153,39 @@ test('local deletion removes only the tapped background, leaving enclosed holes 
   assert.deepEqual(source.data, original);
 });
 
+test('a yellow JPEG band on white paper is not a second layer of metal', () => {
+  const image = fixture(64, 64).rect(15, 10, 10, 35, gold)
+    .rect(14, 10, 1, 35, [255, 253, 217, 255]);
+  const cut = extract(image);
+  assert.equal(at(cut, 14, 22)[3], 0);
+  assert.deepEqual(at(cut, 15, 22), gold);
+});
+
+test('a fine chain retains the same total coverage on and between pixel centers', () => {
+  const image = fixture(80, 80).rect(24, 6, 28, 12, gold)
+    .rect(29, 18, 1, 45, onPaper(gold, 0.8))
+    .rect(41, 18, 2, 45, onPaper(gold, 0.4));
+  const cut = extract(image);
+  const first = at(cut, 29, 36)[3];
+  const second = at(cut, 41, 36)[3] + at(cut, 42, 36)[3];
+  assert.ok(Math.abs(first - 204) <= 3 && Math.abs(second - first) <= 3);
+});
+
+test('separate thin chains can belong to a matched pair without painting in the missing links', () => {
+  const image = fixture(192, 160);
+  for (const cx of [48, 144]) {
+    image.rect(cx-15, 16, 31, 4, gold);
+    for (const x of [cx-14, cx, cx+14]) {
+      image.rect(x, 22, 1, 96, gold).rect(x-2, 118, 5, 6, gold);
+    }
+  }
+  const pair = productEditor().automatic(image);
+  assert.ok(pair?.left && pair.right);
+  assert.equal(pair.left.image.width, 33);
+  assert.equal(at(pair.left.image, 16, 4)[3], 0);
+  assert.equal(at(pair.left.image, 16, 6)[3], 255);
+});
+
 test('a single-pixel diagonal gap and truly transparent pixels stop local selection', () => {
   const source = fixture(6, 4, clear).rect(0, 0, 2, 2, white)
     .rect(2, 2, 2, 2, white).rect(5, 2, 1, 2, white);
@@ -379,4 +412,88 @@ test('AI cutout is optional on clean sources and persists as an editable alpha m
   assert.equal(at(left.image,0,14)[3],130);
   assert.deepEqual(at(left.image,5,8),gold);
   assert.deepEqual(reopen(scene,left),left);
+});
+
+function onPaper(ink, opacity, paper = white) {
+  return [0, 1, 2].map(i => Math.round(ink[i] * opacity + paper[i] * (1 - opacity))).concat(255);
+}
+
+test('multi-pixel gold and ruby transitions lose their paper color before compositing on dark hair', () => {
+  const stone = [144, 31, 55, 255];
+  const paper = [249, 248, 245, 255];
+  const source = fixture(100, 125, paper);
+  const ramp = [0.14, 0.42, 0.77, 1];
+  for (const [y, color] of [[16, stone], [46, gold]]) {
+    source.rect(38, y, 25, 24, color);
+    for (let x = 0; x < ramp.length; x++) source.rect(34 + x, y, 1, 24, onPaper(color, ramp[x], paper));
+  }
+  const cut = extract(source);
+  for (const [y, color] of [[29, stone], [59, gold]]) {
+    for (let x = 0; x < ramp.length; x++) {
+      const rgba = at(cut, 34 + x, y);
+      assert.ok(Math.abs(rgba[3] / 255 - ramp[x]) < 0.03, 'coverage at x=' + x + ' was ' + rgba[3]);
+      for (let i = 0; i < 3; i++) {
+        const actual = 14 + rgba[3] / 255 * (rgba[i] - 14);
+        assert.ok(Math.abs(actual - (14 + ramp[x] * (color[i] - 14))) < 5, 'remove light edge contamination');
+      }
+    }
+  }
+});
+
+test('paper shadows in a chandelier pair are clear while narrow gold strands and stones stay visible', () => {
+  const { automatic, reopen } = productEditor();
+  const ruby = [154, 26, 55, 255], shadow = [225, 225, 224, 255];
+  const source = fixture(220, 190);
+  source.rect(27, 28, 164, 124, shadow);
+  for (const cx of [55, 161]) {
+    source.rect(cx - 6, 10, 13, 13, gold).rect(cx - 4, 12, 9, 8, ruby)
+      .rect(cx - 2, 23, 5, 8, gold).rect(cx - 22, 31, 45, 21, gold)
+      .rect(cx - 19, 34, 16, 15, shadow).rect(cx + 4, 34, 16, 15, shadow);
+    for (const dx of [-19, 0, 19]) {
+      const end = dx ? 138 : 168;
+      source.rect(cx + dx, 52, 1, end - 52, onPaper(gold, dx ? 0.58 : 1))
+        .rect(cx + dx - 3, end, 7, 7, gold).rect(cx + dx - 1, end + 2, 3, 3, ruby);
+    }
+  }
+  const original = source.data.slice();
+  const pair = automatic(source);
+  assert.ok(pair?.left && pair.right, 'shadows must not connect two earrings');
+  for (const piece of [pair.left, pair.right]) {
+    assert.equal(piece.image.width, 45);
+    assert.equal(piece.image.height, 165);
+    assert.deepEqual(at(piece.image, 22, 5), ruby);
+    assert.equal(at(piece.image, 12, 30)[3], 0, 'open window');
+    assert.equal(at(piece.image, 11, 87)[3], 0, 'gap between chains');
+    assert.deepEqual(at(piece.image, 22, 87), gold);
+    const thin = at(piece.image, 3, 87);
+    assert.ok(Math.abs(thin[3] / 255 - 0.58) < 0.04, 'thin strand retains fractional opacity');
+    assert.ok(Math.abs(thin[2] - gold[2]) < 6, 'no white fringe on the strand');
+    assert.deepEqual(reopen(source, piece), piece);
+  }
+  assert.deepEqual(source.data, original);
+});
+
+test('A flared crown below the stud does not pull the piercing into the lattice',()=>{
+  const source=fixture(160,390,clear)
+    .rect(70,20,20,34,[131,41,59,255]).rect(36,54,88,42,gold)
+    .rect(41,96,3,205,gold).rect(79,96,3,260,gold).rect(116,96,3,213,gold);
+  const cut=analyze(source);
+  assert.ok(Math.abs(cut.anchorX-80)<1);
+  assert.ok(Math.abs(cut.anchorY-37)<4);
+});
+
+test('Repeated shaded openings are cleared while isolated pearls and color accents survive',()=>{
+  const shadow=[170,172,174,255], ruby=[139,30,68,255], jade=[34,129,71,255];
+  const source=fixture(400,400).rect(140,76,120,110,gold)
+    .rect(197,50,16,26,ruby).rect(198,186,6,104,gold).rect(191,290,20,20,jade)
+    .rect(192,310,18,19,shadow);
+  for (let x=150;x<252;x+=22) for (let y=90;y<173;y+=23) source.rect(x,y,8,8,shadow);
+  const cut=extract(source);
+  assert.equal(at(cut,153,93)[3],0);
+  assert.deepEqual(at(cut,204,65),ruby);
+  assert.deepEqual(at(cut,202,297),jade);
+  assert.deepEqual(at(cut,203,322),shadow);
+  assert.equal(at(cut,201,250)[3],255);
+  const pearl=fixture(240,240).rect(70,70,100,100,gold).rect(113,113,9,9,shadow);
+  assert.deepEqual(at(extract(pearl),117,117),shadow);
 });

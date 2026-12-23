@@ -124,6 +124,103 @@
     return false;
   }
 
+  // A soft edge can span several pixels. Search along a short ramp from
+  // paper to solid material. After subtracting the paper, samples of the
+  // same material should lie on the same RGB ray, scaled by coverage.
+  function paperEdge(source, distance, p, w, h, r, g, b, threshold, solid, directions) {
+    const i = p * 4, dr = r - source[i], dg = g - source[i+1], db = b - source[i+2];
+    const norm = dr*dr + dg*dg + db*db;
+    const x = p % w, y = Math.floor(p / w);
+    const range = Math.min(3, x, w - x - 1, y, h - y - 1);
+    let match = 1;
+    for (const step of directions) {
+      if (distance[p + step] <= distance[p] + 3) continue;
+      let n = 1;
+      while (n <= range && distance[p - step*n] > threshold) n++;
+      if (n > range) continue;
+      for (let k = 1; k <= range; k++) {
+        const q = p + step*k;
+        if (distance[q] < distance[q-step] - 4) break;
+        if (distance[q] <= solid) continue;
+        const j = 4*q, vr = r - source[j], vg = g - source[j+1], vb = b - source[j+2];
+        // Chroma subsampling often yellows a strip of otherwise white paper.
+        // A real blend with this metal would also darken the green channel.
+        if (dr <= 3 && dg <= 4 && db >= 18 && db <= 55 &&
+            vb > db * 2 && vg > 0.32*vb && vr < vg) return 0;
+        const dot = dr*vr + dg*vg + db*vb;
+        const alpha = dot / Math.max(1, vr*vr + vg*vg + vb*vb);
+        // Stop at a color change, e.g. a saturated stone next to a bezel.
+        if (alpha <= 0 || norm - alpha*dot > 12 + 0.018*norm) break;
+        match = Math.min(match, alpha);
+      }
+    }
+    return match;
+  }
+
+  // A pierced gold piece photographed on paper can cast a dark gray shadow
+  // inside each opening. Require several small, smooth neutral regions with
+  // nearby gold before discounting them. Leave isolated reflected highlights
+  // and colored stones alone. This pass never runs on supplied alpha.
+  function openwork(src, dst, w, h) {
+    const n=w*h, candidates=new Uint8Array(n);
+    for (let p=0, i=0; p<n; p++,i+=4) {
+      if (!dst[i+3]) continue;
+      const r=src[i],g=src[i+1],b=src[i+2];
+      if (g>=100 && Math.abs(r-g)<=10 && Math.abs(b-g)<=13 && Math.abs(r-b)<16)
+        candidates[p]=1;
+    }
+    const side=Math.min(w,h);
+    const reach=Math.max(3,Math.round(side*.021));
+    // Count occupied cells to avoid treating a single small inset as
+    // many separate openings. Check local metal support again below.
+    const offsets=[1,-1,w,-w];
+    function surrounded(p) {
+      let gold=0;
+      for (const d of offsets) {
+        for (let j=1; j<=reach; j+=2) {
+          const i=(p+d*j)*4;
+          if (src[i]>src[i+1]+4 && src[i+1]>src[i+2]+21) {gold++;break;}
+        }
+      }
+      return gold>=3;
+    }
+    let patches=0;
+    const cell=Math.max(6,reach);
+    const bins=Math.ceil(w/cell);
+    const occupied=new Uint8Array(bins*Math.ceil(h/cell));
+    for (let y=reach; y<h-reach; y+=2) {
+      for (let x=reach; x<w-reach; x+=2) {
+        const p=y*w+x;
+        if (!candidates[p] || !offsets.every(d=>candidates[p+d])) continue;
+        const bin=Math.floor(y/cell)*bins+Math.floor(x/cell);
+        if (!occupied[bin] && surrounded(p)) {
+          occupied[bin]=1;
+          patches++;
+        }
+      }
+      if (patches>=8) break;
+    }
+    if (patches<8) return 0;
+    let removed=0;
+    for (let y=reach; y<h-reach; y++) for (let x=reach; x<w-reach; x++) {
+      const p=y*w+x;
+      if (!candidates[p] || !surrounded(p)) continue;
+      let neighbors=0;
+      const i=4*p;
+      for (const d of offsets) {
+        const q=p+d;
+        if (candidates[q] && Math.abs(src[i+1]-src[4*q+1])<23) neighbors++;
+      }
+      if (neighbors<2) continue;
+      const neutral=Math.min(1,(16-Math.abs(src[i]-src[i+2]))/7);
+      const fade=Math.max(0,Math.min(1,(src[i+1]-100)/44))*neutral*(neighbors/4);
+      const amount=Math.round(dst[i+3]*fade);
+      dst[i+3]-=amount;
+      removed+=amount;
+    }
+    return removed;
+  }
+
   function key(image, background, threshold, gradient) {
     const { width: w, height: h, data: source } = image;
     let [r, g, b] = background;
@@ -131,6 +228,10 @@
     const distance = new Uint8Array(w * h);
     const fade = 10 + threshold * 0.68;
     const solid = threshold + fade;
+    const paper = Math.min(r, g, b) >= 185 && Math.max(r, g, b) - Math.min(r, g, b) < 32;
+    const gold = new Uint32Array(256);
+    const directions = [-1, 1, -w, w, -w-1, -w+1, w-1, w+1];
+    let warm = 0, dense = 0;
     for (let y = 0, p = 0; y < h; y++) {
       for (let x = 0; x < w; x++, p++) {
         const i = p * 4;
@@ -141,7 +242,37 @@
           b = valueAt(gradient[2], x, y);
         }
         distance[p] = Math.round(contrast(source[i] - r, source[i + 1] - g, source[i + 2] - b));
+        if (paper && distance[p] > Math.max(52, solid)) {
+          dense++;
+          if (source[i] - r > source[i+1] - g + 2 && source[i+1] - g > source[i+2] - b + 9) {
+            gold[distance[p]]++;
+            warm++;
+          }
+        }
       }
+    }
+    // Only suppress paper shadows for predominantly warm-metal pieces.
+    // Keep pearls, silver and other neutral materials on the normal path.
+    const metal = warm >= 8 && warm >= dense * 0.3 ? percentile(gold, warm * 0.72) : 0;
+    if (metal) {
+      const shadow = new Uint8Array(w*h);
+      for (let y = 1; y < h-1; y++) for (let x = 1; x < w-1; x++) {
+        const p = y*w+x, d = distance[p];
+        if (d <= threshold || d > threshold + 22) continue;
+        const i = 4*p;
+        if (gradient) {
+          r = valueAt(gradient[0], x, y);
+          g = valueAt(gradient[1], x, y);
+          b = valueAt(gradient[2], x, y);
+        }
+        const red = source[i] - r, green = source[i+1] - g, blue = source[i+2] - b;
+        if (Math.max(red, green, blue) - Math.min(red, green, blue) > 8) continue;
+        // Broad neutral patches also occur inside pierced metalwork.
+        // Leave single-pixel highlights and wires alone.
+        if (Math.min(Math.abs(d-distance[p-1]), Math.abs(d-distance[p+1])) <= 8 &&
+            Math.min(Math.abs(d-distance[p-w]), Math.abs(d-distance[p+w])) <= 8) shadow[p] = 1;
+      }
+      for (let p = 0; p < shadow.length; p++) if (shadow[p]) distance[p] = 0;
     }
     let erased = 0;
     let remaining = 0;
@@ -166,6 +297,11 @@
           erased += a;
           continue;
         }
+        if (gradient) {
+          r = valueAt(gradient[0], x, y);
+          g = valueAt(gradient[1], x, y);
+          b = valueAt(gradient[2], x, y);
+        }
         const t = Math.min(1, (d - threshold) / fade);
         let coverage = t * t * (3 - 2 * t);
         // At a real edge, estimate partial coverage from a neighboring
@@ -177,17 +313,28 @@
             const peak = Math.max(l, rt, u, dn);
             if (peak > solid && peak > d) coverage = Math.min(coverage, d / peak);
           }
+          if (paper && d < 235) {
+            const edge = paperEdge(source, distance, p, w, h, r, g, b, threshold, solid, directions);
+            if (edge < 1) coverage = Math.min(coverage, edge);
+            // A strand thinner than a pixel may have no opaque core to
+            // sample, even when centered between two columns. Bound its
+            // coverage using the piece's own metal tone.
+            if (d < metal && source[i] - r >= source[i+1] - g &&
+                source[i+1] - g > source[i+2] - b + 6) {
+              const thin = Math.max(l, rt) <= threshold || Math.max(u, dn) <= threshold ||
+                (l <= threshold && x+2 < w && distance[p+2] <= threshold) ||
+                (rt <= threshold && x >= 2 && distance[p-2] <= threshold) ||
+                (u <= threshold && y+2 < h && distance[p+2*w] <= threshold) ||
+                (dn <= threshold && y >= 2 && distance[p-2*w] <= threshold);
+              if (thin) coverage = Math.min(coverage, d / metal);
+            }
+          }
         }
         if (coverage < 1) {
           // Remove the old backdrop's contribution before compositing on hair.
           const opacity = Math.round(a * coverage);
           result[i + 3] = opacity;
           if (opacity) {
-            if (gradient) {
-              r = valueAt(gradient[0], x, y);
-              g = valueAt(gradient[1], x, y);
-              b = valueAt(gradient[2], x, y);
-            }
             const inverse = a / opacity;
             result[i] = r + (source[i] - r) * inverse;
             result[i + 1] = g + (source[i + 1] - g) * inverse;
@@ -197,6 +344,11 @@
         }
         remaining += result[i + 3];
       }
+    }
+    if (metal && warm>=dense*.55 && warm>450 && threshold>2 && !hasAlpha(source)) {
+      const holes=openwork(source,result,w,h);
+      erased+=holes;
+      remaining-=holes;
     }
     return { data: result, erased, remaining };
   }
@@ -264,7 +416,7 @@
     const endY = trimRows(bounds.y + bounds.height - 1, -1) + 1;
     const height = endY - startY;
     const capHeight = Math.min(height, Math.max(1, Math.ceil(height * 0.12)));
-    let total = 0, moment = 0, capWidth = 0;
+    let total = 0, moment = 0, capWidth = 0, studWidth = 0;
     for (let y = startY; y < startY + capHeight; y++) {
       let x1 = endX, x2 = -1;
       for (let x = startX; x < endX; x++) {
@@ -278,6 +430,7 @@
         }
       }
       capWidth = Math.max(capWidth, x2 - x1 + 1);
+      if (y < startY + capHeight * 0.6) studWidth = capWidth;
     }
     // A hoop's center is empty. Aim near the upper rim even if a clasp on
     // one side is taller, or the lower rim is closer to the visual center.
@@ -292,6 +445,11 @@
       hoop = center < (x1 - x0) * (y1 - y0) * 24;
     }
     const targetX = total && !hoop ? moment / total : startX + width / 2;
+    // On a long, flared pendant the bottom of the cap can already include
+    // a wide lattice. Keep the piercing in the upper mounting stud.
+    if (height > width*2.25 && studWidth && capWidth > studWidth*1.3) {
+      capWidth = Math.min(capWidth, Math.max(studWidth, .11*height));
+    }
     const targetY = startY + (hoop ? height * 0.16 : width >= height * 0.78 ? height / 2
       : Math.min(height * 0.3, Math.max(0.5, capWidth / 2)));
     let best = Infinity, anchorX = targetX, anchorY = targetY;
@@ -521,7 +679,7 @@
       }
     }
     visible -= removed;
-    if (visible < 6 || total < 4 * 255 || largest < total * 0.22 ||
+    if (visible < 6 || total < 4 * 255 ||
         edges > 0.2 * (w + h) * 2 * 255) return null;
     if (mask) {
       cut.excluded = { width: w, height: h, offset: 0, mask, count: removed };
@@ -540,6 +698,12 @@
     }
     if (unexplainedGap(cols, total, cut.bounds.width * 0.12, cut.splitX) ||
         unexplainedGap(rows, total, cut.bounds.height * 0.22)) return null;
+    // An interrupted clasp can leave two matching earrings with several
+    // sizeable components each. Require aligned dense rows and a real split
+    // before accepting a fragmented pair. Never bridge holes in its alpha.
+    if (largest < total * 0.22 && (!cut.splitX || largest < total * 0.12 ||
+        cut.bounds.width > cut.bounds.height * 1.7 ||
+        unexplainedGap(rows, total, Math.max(2, cut.bounds.height * 0.04)))) return null;
     return cut;
   }
 

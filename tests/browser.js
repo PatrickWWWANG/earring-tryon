@@ -371,6 +371,45 @@ async function testSegmentation() {
   await waitFor(ready,'accept AI cutout');
 }
 
+async function testChandelier() {
+  const ctx=draw(460,510);
+  ctx.fillStyle='white';
+  ctx.fillRect(0,0,460,510);
+  for (const x of [130,330]) {
+    ctx.fillStyle='#d4b274';
+    ctx.fillRect(x-68,76,136,44);
+    for (const u of [-54,0,54]) {
+      const y=u ? 370 : 440;
+      ctx.fillRect(x+u-2,120,4,y-120);
+      ctx.fillRect(x+u-10,y,20,20);
+    }
+    ctx.fillStyle='#8d1433';
+    ctx.fillRect(x-13,40,26,36);
+    ctx.fillStyle=x<200 ? '#428236':'#8c4b8d';
+    ctx.fillRect(x-7,443,14,14);
+  }
+  const jpeg=await new Promise(resolve=>ctx.canvas.toBlob(resolve,'image/jpeg',.92));
+  await upload('productFile',jpeg);
+  const canvas=get('custom').querySelector('canvas');
+  check(ready() && get('addProduct').textContent.includes('一对') && canvas && canvas.width<180,
+    'A light studio JPEG separates into two three-strand pendants');
+  const raw=canvas.getContext('2d').getImageData(0,0,canvas.width,canvas.height);
+  const alpha=x=>raw.data[(Math.floor(raw.height*.56)*raw.width+Math.round(raw.width/2+x))*4+3];
+  check([-54,0,54].every(x=>alpha(x)>150) && [-27,27].every(x=>!alpha(x)),
+    'The product has three visible strands with clear space between them');
+  const before=raw.data;
+  get('autoFit').click();
+  get('autoFit').click();
+  get('custom').querySelector('button.plain').click();
+  await waitFor(()=>get('productBox').open,'pendant editor');
+  get('useProduct').click();
+  await waitFor(()=>!get('productBox').open && ready(),'pendant replay');
+  const next=get('custom').querySelector('canvas');
+  const after=next.getContext('2d').getImageData(0,0,next.width,next.height).data;
+  check(before.length===after.length && before.every((v,i)=>after[i]===v),
+    'Replaying the matte and toggling the light never bakes a tint into the product');
+}
+
 async function run() {
   await waitFor(ready, 'sample');
   await testDemoGestures();
@@ -445,6 +484,7 @@ async function run() {
   get('autoFit').click();
   check(['light','warmth','angle','perspective'].every((id,i)=>get(id).valueAsNumber===fit[i]),
     'Re-enabling scene matching restores the same appearance');
+  await testChandelier();
   if (new URLSearchParams(location.search).has('ai')) await testSegmentation();
 
   get('focus').click();

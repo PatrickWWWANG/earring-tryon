@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { estimate } = require('../studio/fit.js');
+const { estimate, shape, finish, appearance } = require('../studio/fit.js');
 
 function picture(w, h, paint) {
   const data = new Uint8ClampedArray(4*w*h);
@@ -106,4 +106,59 @@ test('Manual positions can use light without landmarks and malformed input stays
     assert.ok(Number.isInteger(result.angle) && Math.abs(result.angle) <= 14);
     assert.equal(result.widthScale, 0.75);
   }
+});
+
+function chandelier() {
+  const image=picture(80,240,(x,y)=>{
+    if (y<18 && Math.abs(x-40)<9) return [133,24,55];
+    if (y<52 && y>=18 && Math.abs(x-40)<y*.75) return [219,193,143];
+    if (y>=52 && [13,40,67].some(v=>Math.abs(v-x)<=1)) return [213,181,138];
+    return [251,250,253,0];
+  });
+  return {image,anchorX:40,anchorY:9,ratio:.28};
+}
+
+test('A suspended multi-chain piece keeps its proportions on the near ear',()=>{
+  const design=chandelier();
+  const actual=shape(design);
+  assert.ok(actual.tassel && actual.ratio>.25 && actual.ratio<.30);
+  assert.ok(!shape(drop).tassel && !shape(silver).tassel);
+  const photo=background(gray(105));
+  const pose={...point,yaw:-1,roll:17,side:1};
+  const near=estimate(photo,pose,design),far=estimate(photo,{...pose,side:-1},design);
+  assert.equal(near.widthScale,1);
+  assert.ok(far.widthScale<near.widthScale);
+  assert.ok(Math.abs(near.angle)<=2);
+});
+
+test('Adapt pale reflective gold without changing holes, source pixels or gem hue',()=>{
+  const design=chandelier(), {image}=design;
+  const source=image.data.slice();
+  const fit=base=>finish(base,point,design,estimate(base,point,design));
+  const shade=fit(background(gray(56))), light=fit(background(gray(211)));
+  const dim=appearance(image,shade), bright=appearance(image,light);
+  const index=(x,y)=>(y*image.width+x)*4;
+  const chain=index(40,140), ruby=index(40,8);
+  assert.ok(dim.data[chain+1]<bright.data[chain+1]);
+  assert.ok(dim.data[chain]-dim.data[chain+2]>source[chain]-source[chain+2]);
+  assert.ok(dim.data[ruby]>4*dim.data[ruby+1] && dim.data[ruby+2]>dim.data[ruby+1]);
+  for(let i=3;i<source.length;i+=4) assert.equal(dim.data[i],source[i]);
+  assert.deepEqual(image.data,source);
+  assert.equal(appearance(image,shade),dim);
+  assert.equal(appearance(image,null),image);
+  for(const color of [[192,192,192],[246,242,237],[110,13,71],[10,104,72]]) {
+    const other={...design,image:picture(22,76,color)};
+    assert.equal(finish(background(gray(56)),point,other,neutral),null);
+  }
+});
+
+test('Side lighting follows the scene when a piece is mirrored',()=>{
+  const design=chandelier(), scene=background(x=>gray(x<point.x?40:190));
+  const photo=scene.data.slice();
+  const adapted=mirror=>appearance(design.image,finish(scene,{...point,mirror},design,neutral));
+  const a=adapted(false),b=adapted(true);
+  const index=x=>4*(90*design.image.width+x)+1;
+  assert.ok(a.data[index(13)]<a.data[index(67)]);
+  assert.ok(b.data[index(13)]>b.data[index(67)]);
+  assert.deepEqual(scene.data,photo);
 });
