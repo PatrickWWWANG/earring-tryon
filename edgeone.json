@@ -1,0 +1,5 @@
+{
+  "installCommand": "node --version",
+  "buildCommand": "node tools/build.cjs",
+  "outputDirectory": "./dist"
+}

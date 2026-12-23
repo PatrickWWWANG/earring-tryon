@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Aurelle browser smoke test</title>
+  <link rel="icon" href="data:,">
+  <style>
+    body { margin: 16px; font: 15px/1.45 system-ui, sans-serif; }
+    h1 { margin: 0; font-size: 20px; }
+    ol { margin: 8px 0 14px; padding-left: 22px; }
+    iframe { display: block; border: 0; width: 100%; height: 780px; }
+    [data-status="pass"] h1 { color: #146b41; }
+    [data-status="fail"] h1 { color: #aa1c2c; }
+  </style>
+  <script src="./browser.js" defer></script>
+</head>
+<body data-status="running">
+  <h1 role="status">Running browser smoke test…</h1>
+  <ol></ol>
+  <iframe title="Editor under test" src="../index.html"></iframe>
+</body>
+</html>

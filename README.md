@@ -1,28 +1,52 @@
-# 耳环试戴
+# Earring Try-On V2
 
-项目目标是将耳饰叠加到人像上，并检查最终图片在允许修改的区域外是否逐像素一致。
+Try earrings on a portrait and save a verified, full-resolution PNG. The editor has a Simplified Chinese interface. It runs in the browser without an account, API key, or photo uploads. The demo portrait and sample earrings are AI-generated.
 
-当前版本包含微信浏览器兼容性测试页和独立像素校验工具。实际的耳饰抠图、定位和试戴功能仍在设计阶段。
+## Run locally
 
-## 网页测试
-
-在仓库根目录启动本地静态服务。
+From the repository root, start a static server with Python 3.
 
 ```sh
-python -m http.server 8080 --bind 127.0.0.1 --directory edgeone-test
+python -m http.server 8080 --bind 127.0.0.1
 ```
 
-用浏览器打开 [本地测试页](http://127.0.0.1:8080/)。测试页在设备本地预览选中的照片，并生成一张独立的 PNG 测试卡供长按保存。
+Open [the editor](http://127.0.0.1:8080/). Local development needs no build step.
 
-如需通过腾讯云 EdgeOne Makers 部署，选择分支 `main`，仓库根目录保持默认，输出目录设为 `edgeone-test`。测试页是静态 HTML，无需构建。仅发布该目录。微信内访问和保存图片需要在绑定 HTTPS 域名后用手机验证。
+## Try a pair
 
-## 像素校验
+1. Pick an opaque portrait up to 25 megapixels with a visible ear. Tap the piercing or request an on-device placement estimate. Drag each earring to correct the fit.
+2. Choose a sample or import a product photo. Transparent PNGs and plain backgrounds work best. The product image is capped at 1,800 pixels on its longest side. Select one earring, refine its cutout with the smart region and brush tools, and mark the attachment point.
+3. Add a second piece if needed. Adjust size, rotation, mirror direction, brightness and warmth. Link the pair for shared slider changes. To estimate physical scale, enter the earring length and mark both ends of a known reference near the ear.
+4. Zoom in to hide parts behind hair or repair old jewelry. Paint a protected area or limit edits to a specific ear region for extra control. Hold the original view to compare.
+5. Export, inspect the highlighted changes and save the PNG. In WeChat, try pressing and holding the finished image. Keep the downloaded PNG for exact pixel checks because other apps may re-encode saved or shared images.
+
+Save up to 16 uploaded cutouts in the local jewelry box. They stay in this browser on this site until removed or site data is cleared. Compare up to four looks in memory for the current portrait. Switching portraits or refreshing clears the comparison list.
+
+Only visible earring pixels and painted repair strokes may change relative to the browser-decoded portrait. The optional audit ZIP contains the **private portrait** and masks. Keep it outside the website. See [Design and verification](./DESIGN.md) for the pixel guarantee, limitations and independent checks.
+
+## Deploy on EdgeOne Pages
+
+Connect the GitHub repository, select `main` for production, keep the repository root as the project root and leave the framework preset unset. The [configuration](./edgeone.json) uses these settings.
+
+| Setting | Value |
+| --- | --- |
+| Install command | `node --version` (no packages to install) |
+| Build command | `node tools/build.cjs` |
+| Output directory | `./dist` |
+
+For direct upload, run `node tools/build.cjs` and zip the **contents** of `dist/` with `index.html` at the top level. The build copies only the listed public files and stops if it finds unexpected files in `dist/`. In that case, move the directory aside before rebuilding. Test the deployed HTTPS link inside WeChat before sharing.
+
+## Tests
+
+Run the JavaScript tests with Node.js 22 or later.
+
+```sh
+node --test tests/*.test.cjs
+```
+
+While the local server is running, open the [browser smoke test](http://127.0.0.1:8080/tests/browser.html) and look for `PASS`. The optional [offline checker](./verify_pixels.py) runs separately from the app.
 
 ```sh
 python -m pip install Pillow numpy
 python verify_pixels.py --self-test
 ```
-
-校验器读取规范化的 RGB PNG 和事先确定的灰度蒙版。它可以发现允许范围外的像素变化，无法判定佩戴效果是否自然。输入规范与校验示例见[技术方案](./技术方案.md)。
-
-本地测试照片可放在 Git 已忽略的 `test-photos/` 下。请勿把私人照片存入公开网页目录。

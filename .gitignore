@@ -9,7 +9,15 @@ uploads/
 test-photos/
 
 # Generated outputs
-edgeone-test.zip
+# Local exports, audit archives and unpacked private inputs
+*.zip
+base.png
+result.png
+alpha.png
+protect.png
+zone.png
+old.png
+aurelle-try-on.png
 __pycache__/
 *.py[cod]
 .venv/

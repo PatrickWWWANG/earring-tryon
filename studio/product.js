@@ -1,0 +1,531 @@
+(function () {
+  'use strict';
+
+  const byId = id => document.getElementById(id);
+  const dialog = byId('productBox');
+  const surface = byId('cutSurface');
+  const preview = byId('cutCanvas');
+  const range = byId('cutStrength');
+  const remove = byId('removeBG');
+  const length = byId('cutLength');
+  const tools = dialog.querySelectorAll('[data-cut]');
+  const halves = dialog.querySelectorAll('[data-half]');
+  const press = (button, value) => button.setAttribute('aria-pressed', String(value));
+  const clamp = (x, max) => Math.max(0, Math.min(x, max));
+  const brush = () => session.tool === 'erase' || session.tool === 'restore';
+  const smart = () => session.tool === 'dropRegion' || session.tool === 'keepRegion';
+  const hints = {
+    anchor: '点击耳针与耳垂接触的位置，调整佩戴点。',
+    crop: '拖动框选一只耳环，边缘留一点空隙。',
+    sample: '点击背景，去掉整张图中相近的颜色。',
+    erase: '涂抹擦除多余部分，放大后可细修边缘。',
+    restore: '涂抹找回原图中被擦掉的细节。',
+    dropRegion: '点击要去掉的背景，只删除相连的近似颜色。镂空处可单独点选。',
+    keepRegion: '原图已淡显。点击要保留的细节，恢复相连的近似颜色。'
+  };
+  let session = null;
+  const view = new Studio.View(preview, {
+    onDraw: draw, onStart: start, onMove: move, onEnd: end, onCancel: cancel,
+    onHover: point => {
+      if (!session || !brush()) return;
+      session.hover = point;
+      view.draw();
+    }
+  });
+  view.bind('cutOut', 'cutIn', 'cutFit', 'cutPan');
+
+  // Edits live in source coordinates. Changing halves or zoom does not
+  // resample the product. Undo stores vector strokes and compact selections.
+  function region() {
+    const { crop, split, half } = session.state;
+    if (!split || half === 'all') return crop;
+    if (half === 'left') return { ...crop, width: split - crop.x };
+    return { ...crop, x: split, width: crop.x + crop.width - split };
+  }
+
+  function slice(image, rect) {
+    const { x, y, width, height } = rect;
+    if (!x && !y && width === image.width && height === image.height) {
+      return { width, height, data: image.data };
+    }
+    const data = new Uint8ClampedArray(width * height * 4);
+    for (let row = 0; row < height; row++) {
+      const begin = ((row + y) * image.width + x) * 4;
+      data.set(image.data.subarray(begin, begin + width * 4), row * width * 4);
+    }
+    return { width, height, data };
+  }
+
+  function anchor() {
+    const { state, analysis } = session;
+    const r = region();
+    return state.anchor
+      ? { x: state.anchor.x - r.x, y: state.anchor.y - r.y }
+      : { x: analysis.anchorX, y: analysis.anchorY };
+  }
+
+  function remember() {
+    session.history.push(session.state);
+    if (session.history.length > 40) session.history.shift();
+    byId('cutUndo').disabled = false;
+  }
+
+  function controls() {
+    const { tool, state, analysis } = session;
+    tools.forEach(el => press(el, el.dataset.cut === tool));
+    halves.forEach(el => press(el, el.dataset.half === state.half));
+    byId('halves').hidden = !state.split;
+    byId('cutUndo').disabled = !session.history.length;
+    byId('useProduct').disabled = !analysis.bounds;
+    byId('removeLabel').hidden = brush() || smart();
+    byId('cutDiameter').hidden = !brush() && !smart();
+    remove.checked = state.remove;
+    range.min = brush() ? 2 : 0;
+    range.max = brush() ? 80 : 100;
+    range.value = brush() ? session.diameter : smart() ? session.tolerance : state.strength;
+    range.disabled = !brush() && !smart() && !state.remove;
+    range.setAttribute('aria-label', brush() ? '笔刷大小' : smart() ? '选区容差' : '去背景强度');
+    updateLabel();
+    Studio.range(range);
+    let hint = hints[tool];
+    if (smart() && session.tuning) {
+      const message = tool === 'dropRegion' ? '已删除选区' : '已保留选区';
+      hint = message + '。拖动滑块调整刚才的范围，也可继续点选。';
+    }
+    if (!analysis.bounds && !brush() && tool !== 'keepRegion') {
+      hint = '耳环已不可见。可减小滑块数值、点选保留或撤销。';
+    }
+    byId('cutHint').textContent = hint;
+  }
+
+  function updateLabel() {
+    if (smart()) byId('cutDiameter').textContent = '选区容差 ' + session.tolerance;
+    if (brush()) byId('cutDiameter').textContent = '笔刷大小 ' + session.diameter;
+  }
+
+  function refresh(fit = false, detectPair = false) {
+    const s = session;
+    let r = region();
+    s.analysis = TryCutout.analyze(slice(s.work, r));
+    if (detectPair && !s.state.split && s.analysis.splitX) {
+      s.state = { ...s.state, split: r.x + s.analysis.splitX, half: 'left', anchor: null };
+      r = region();
+      s.analysis = TryCutout.analyze(slice(s.work, r));
+      fit = true;
+    }
+    controls();
+    if (fit) {
+      s.hover = null;
+      view.fit(r.width, r.height);
+    } else view.draw();
+  }
+
+  // Rebuild only for keying changes or undo. Restore paints back the raw
+  // RGBA values, including any original alpha, without touching the source.
+  function rebuild(fit = false, detectPair = false, initial = null) {
+    const s = session;
+    const { remove, strength, sample, strokes } = s.state;
+    // Reusing the last base matte keeps local selection tuning independent of
+    // the cost of removing the background from the entire product.
+    const reuse = s.matte && strength === s.matte.strength && sample === s.matte.sample;
+    const pixels = remove ? initial || (reuse ? s.matte.pixels
+      : TryCutout.extract(s.source, { mode: 'remove', strength, sample })) : s.source;
+    s.matte = remove ? { strength, sample, pixels } : null;
+    s.work.data.set(pixels.data);
+    for (const stroke of strokes) {
+      if (stroke.selection) {
+        TryCutout.applyRegion(s.source, s.work, stroke.selection, stroke.restore);
+        continue;
+      }
+      for (let i = 0; i < stroke.points.length; i++) {
+        segment(stroke, stroke.points[Math.max(0, i - 1)], stroke.points[i], false);
+      }
+    }
+    s.ctx.putImageData(s.work, 0, 0);
+    refresh(fit, detectPair);
+  }
+
+  // Paint round, continuous capsules even when touch events arrive far apart.
+  function segment(stroke, a, b, live) {
+    const { radius, area, restore } = stroke;
+    const { work, source, ctx } = session;
+    const out = work.data, src = source.data;
+    const x0 = Math.max(area.x, Math.floor(Math.min(a.x, b.x) - radius - 1));
+    const y0 = Math.max(area.y, Math.floor(Math.min(a.y, b.y) - radius - 1));
+    const x1 = Math.min(area.x + area.width, Math.ceil(Math.max(a.x, b.x) + radius + 1));
+    const y1 = Math.min(area.y + area.height, Math.ceil(Math.max(a.y, b.y) + radius + 1));
+    const dx = b.x - a.x, dy = b.y - a.y;
+    const length2 = dx * dx + dy * dy || 1;
+    for (let y = y0; y < y1; y++) {
+      for (let x = x0; x < x1; x++) {
+        const px = x + 0.5 - a.x, py = y + 0.5 - a.y;
+        const t = clamp((px * dx + py * dy) / length2, 1);
+        const coverage = clamp(radius + 0.5 - Math.hypot(px - t * dx, py - t * dy), 1);
+        if (coverage <= 0) continue;
+        const i = (y * source.width + x) * 4;
+        const keep = out[i + 3] * (1 - coverage);
+        const add = restore ? src[i + 3] * coverage : 0;
+        if (add) {
+          for (let c = i; c < i + 3; c++) out[c] = (out[c] * keep + src[c] * add) / (keep + add);
+        }
+        out[i + 3] = keep + add;
+      }
+    }
+    if (live) ctx.putImageData(work, 0, 0, x0, y0, x1 - x0, y1 - y0);
+  }
+
+  function draw(ctx, viewport) {
+    const s = session;
+    if (!s || !s.analysis) return;
+    const r = region();
+    const pixel = 1 / viewport.scale;
+    ctx.save();
+    ctx.imageSmoothingEnabled = viewport.scale < 4;
+    if (s.tool === 'keepRegion') {
+      if (!s.reference) s.reference = Studio.makeCanvas(s.source);
+      ctx.save();
+      ctx.globalAlpha = 0.24;
+      ctx.drawImage(s.reference, r.x, r.y, r.width, r.height, 0, 0, r.width, r.height);
+      ctx.restore();
+    }
+    ctx.drawImage(s.canvas, r.x, r.y, r.width, r.height, 0, 0, r.width, r.height);
+    const gesture = s.gesture;
+    if (smart() && (gesture || s.tuning)) {
+      const p = gesture ? gesture.last : { x: s.tuning.x - r.x, y: s.tuning.y - r.y };
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, 5 * pixel, 0, Math.PI * 2);
+      ctx.fillStyle = s.tool === 'dropRegion' ? '#a54a3e' : '#36765c';
+      ctx.fill();
+      ctx.strokeStyle = '#fff';
+      ctx.lineWidth = 1.5 * pixel;
+      ctx.stroke();
+    } else if (s.tool === 'crop' && gesture) {
+      const { x, y, width, height } = selection(gesture);
+      ctx.fillStyle = 'rgba(29,23,22,.46)';
+      ctx.beginPath();
+      ctx.rect(0, 0, r.width, r.height);
+      ctx.rect(x, y, width, height);
+      ctx.fill('evenodd');
+      ctx.strokeStyle = '#fff';
+      ctx.lineWidth = 1.5 * pixel;
+      ctx.strokeRect(x, y, width, height);
+      ctx.setLineDash([4 * pixel, 4 * pixel]);
+      ctx.strokeStyle = '#302722';
+      ctx.strokeRect(x, y, width, height);
+    } else if ((s.tool === 'anchor' && s.analysis.bounds) ||
+        (brush() && (gesture || (s.hover && !viewport.pan)))) {
+      const p = gesture ? gesture.last : brush() ? s.hover : anchor();
+      const radius = brush() ? Math.max(0.75, s.diameter * pixel / 2) : 9 * pixel;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, radius, 0, Math.PI * 2);
+      if (!brush()) {
+        ctx.moveTo(p.x - 4 * pixel, p.y);
+        ctx.lineTo(p.x + 4 * pixel, p.y);
+        ctx.moveTo(p.x, p.y - 4 * pixel);
+        ctx.lineTo(p.x, p.y + 4 * pixel);
+      }
+      ctx.strokeStyle = '#35241f';
+      ctx.lineWidth = 3 * pixel;
+      ctx.stroke();
+      ctx.strokeStyle = '#fff';
+      ctx.lineWidth = 1.5 * pixel;
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function selection({ first, last }) {
+    const x = Math.floor(Math.min(first.x, last.x));
+    const y = Math.floor(Math.min(first.y, last.y));
+    return {
+      x, y,
+      width: Math.ceil(Math.max(first.x, last.x)) - x,
+      height: Math.ceil(Math.max(first.y, last.y)) - y
+    };
+  }
+
+  function point(p, r) {
+    return { x: clamp(p.x, r.width - 0.001), y: clamp(p.y, r.height - 0.001) };
+  }
+
+  function addPoint(stroke, p) {
+    const at = { x: stroke.area.x + p.x, y: stroke.area.y + p.y };
+    const prev = stroke.points[stroke.points.length - 1];
+    if (prev && at.x === prev.x && at.y === prev.y) return;
+    stroke.points.push(at);
+    segment(stroke, prev || at, at, true);
+  }
+
+  function start(p) {
+    if (!session) return;
+    flush();
+    const area = region();
+    if (session.tool === 'crop') p = point(p, area);
+    else if (p.x < 0 || p.x >= area.width || p.y < 0 || p.y >= area.height) return;
+    const g = session.gesture = { first: p, last: p };
+    if (brush()) {
+      g.stroke = {
+        area,
+        radius: Math.max(0.75, session.diameter / (2 * view.scale)),
+        restore: session.tool === 'restore',
+        points: []
+      };
+      addPoint(g.stroke, p);
+    }
+    view.draw();
+  }
+
+  function move(p) {
+    if (!session || !session.gesture) return;
+    const g = session.gesture;
+    g.last = point(p, region());
+    if (g.stroke) addPoint(g.stroke, g.last);
+    view.draw();
+  }
+
+  function cancel() {
+    if (!session || !session.gesture) return;
+    const stroke = session.gesture.stroke;
+    session.gesture = null;
+    // Starting a pinch must not leave a stray brush dot or move the stud.
+    if (stroke) rebuild();
+    else view.draw();
+  }
+
+  function refine(at, area) {
+    const s = session;
+    const selection = TryCutout.selectRegion(s.source, { ...at, area, tolerance: s.tolerance });
+    if (!selection) {
+      view.draw();
+      byId('cutHint').textContent = '这里在原图中已透明，请点选有颜色的位置。';
+      return;
+    }
+    const stroke = { ...at, area, restore: s.tool === 'keepRegion', selection };
+    remember();
+    s.state = { ...s.state, strokes: s.state.strokes.concat(stroke) };
+    s.tuning = stroke;
+    const changed = TryCutout.applyRegion(s.source, s.work, selection, stroke.restore);
+    s.ctx.putImageData(s.work, 0, 0, area.x, area.y, area.width, area.height);
+    refresh();
+    if (!changed) {
+      byId('cutHint').textContent = stroke.restore
+        ? '此处已保留。可调大容差或点选淡显的细节。'
+        : '此处已透明。可调大容差或点选残留背景。';
+    }
+  }
+
+  // The slider replaces the last connected selection, always using the
+  // original source. Shrinking a selection must bring back the old pixels.
+  function updateRange() {
+    const s = session;
+    if (smart() && s.tuning) {
+      const selection = TryCutout.selectRegion(s.source, { ...s.tuning, tolerance: s.tolerance });
+      const strokes = s.state.strokes.slice(0, -1);
+      s.tuning = { ...s.tuning, selection };
+      strokes.push(s.tuning);
+      s.state = { ...s.state, strokes };
+    }
+    rebuild();
+  }
+
+  function end(p) {
+    const s = session;
+    if (!s || !s.gesture) return;
+    const g = s.gesture;
+    if (p && Number.isFinite(p.x) && Number.isFinite(p.y)) move(p);
+    s.gesture = null;
+    const r = region();
+    const at = { x: r.x + g.last.x, y: r.y + g.last.y };
+    if (g.stroke) {
+      remember();
+      s.state = { ...s.state, strokes: s.state.strokes.concat(g.stroke) };
+      refresh();
+    } else if (smart()) {
+      refine(at, r);
+    } else if (s.tool === 'crop') {
+      const rect = selection(g);
+      if (rect.width < 2 || rect.height < 2) {
+        byId('cutHint').textContent = '裁剪范围太小，请拖动框选更大的区域。';
+        view.draw();
+        return;
+      }
+      remember();
+      const crop = { ...rect, x: r.x + rect.x, y: r.y + rect.y };
+      s.state = { ...s.state, crop, half: 'all', split: null, anchor: null };
+      s.tool = 'anchor';
+      refresh(true);
+    } else if (s.tool === 'sample') {
+      const i = (Math.floor(at.y) * s.source.width + Math.floor(at.x)) * 4;
+      if (!s.source.data[i + 3]) {
+        byId('cutHint').textContent = '这里已透明，请点选有颜色的背景。';
+        return;
+      }
+      remember();
+      const sample = Array.from(s.source.data.subarray(i, i + 3));
+      s.state = { ...s.state, sample, remove: true };
+      s.tool = 'anchor';
+      rebuild(false, true);
+    } else {
+      remember();
+      s.state = { ...s.state, anchor: at };
+      controls();
+      view.draw();
+    }
+  }
+
+  function flush() {
+    if (!session) return;
+    session.sliding = false;
+    if (session.frame) {
+      cancelAnimationFrame(session.frame);
+      session.frame = null;
+      updateRange();
+    }
+  }
+
+  function chooseTool(tool) {
+    flush();
+    cancel();
+    if (session.tool !== tool) session.tuning = null;
+    session.tool = tool;
+    session.hover = null;
+    view.pan = false;
+    press(byId('cutPan'), false);
+    controls();
+    view.draw();
+  }
+
+  tools.forEach(el => el.onclick = () => chooseTool(el.dataset.cut));
+  halves.forEach(el => el.onclick = () => {
+    flush();
+    const half = el.dataset.half;
+    if (session.state.half === half) return;
+    remember();
+    session.tuning = null;
+    session.state = { ...session.state, half, anchor: null };
+    session.tool = 'anchor';
+    refresh(true);
+  });
+  byId('backdrop').onclick = () => press(byId('backdrop'), surface.classList.toggle('dark'));
+  remove.onchange = () => {
+    const checked = remove.checked;
+    flush();
+    remember();
+    session.state = { ...session.state, remove: checked };
+    rebuild(false, checked);
+  };
+  range.oninput = () => {
+    const s = session;
+    Studio.range(range);
+    const value = Number(range.value);
+    if (brush()) {
+      s.diameter = value;
+      updateLabel();
+      s.hover = view.imagePoint({ x: preview.clientWidth / 2, y: preview.clientHeight / 2 });
+      view.draw();
+      return;
+    }
+    if (smart()) {
+      s.tolerance = value;
+      updateLabel();
+      if (!s.tuning) return;
+    } else {
+      if (!s.sliding) remember();
+      s.sliding = true;
+      s.state = { ...s.state, strength: value };
+    }
+    if (!s.frame) s.frame = requestAnimationFrame(() => {
+      s.frame = null;
+      if (session === s) updateRange();
+    });
+  };
+  range.onchange = () => {
+    flush();
+    if (session && brush()) {
+      session.hover = null;
+      view.draw();
+    }
+  };
+  byId('cutUndo').onclick = () => {
+    flush();
+    const s = session;
+    if (!s.history.length) return;
+    const previous = s.history.pop();
+    s.tuning = null;
+    const fit = previous.crop !== s.state.crop || previous.half !== s.state.half;
+    s.state = previous;
+    rebuild(fit);
+  };
+  byId('cutReset').onclick = () => {
+    flush();
+    remember();
+    session.state = session.initial;
+    session.tuning = null;
+    session.tolerance = 32;
+    session.diameter = 18;
+    session.tool = 'anchor';
+    rebuild(true);
+  };
+  byId('useProduct').onclick = () => {
+    flush();
+    const s = session;
+    const bounds = s.analysis.bounds;
+    if (!bounds) return Studio.notify('耳环已不可见，请先恢复耳环。');
+    const lengthMm = length.value === '' ? null : Number(length.value);
+    if (length.validity.badInput ||
+        (lengthMm !== null && !(lengthMm >= 0.1 && lengthMm <= 500))) {
+      length.focus();
+      byId('cutHint').textContent = '请输入 0.1 至 500 毫米之间的长度，不知道可留空。';
+      return;
+    }
+    const r = region();
+    const a = anchor();
+    const anchorX = a.x - bounds.x, anchorY = a.y - bounds.y;
+    const i = ((r.y + Math.floor(a.y)) * s.source.width + r.x + Math.floor(a.x)) * 4;
+    if (anchorX < 0 || anchorY < 0 || anchorX >= bounds.width || anchorY >= bounds.height ||
+        !s.work.data[i + 3]) {
+      chooseTool('anchor');
+      byId('cutHint').textContent = '佩戴点落在空白处，请点击耳环上的耳针位置。';
+      return;
+    }
+    const rect = { ...bounds, x: r.x + bounds.x, y: r.y + bounds.y };
+    const image = slice(s.work, rect);
+    const product = { image, anchorX, anchorY, lengthMm, editState: { ...s.state, lengthMm } };
+    dialog.close();
+    s.onApply(product);
+  };
+  dialog.addEventListener('close', () => {
+    if (!session || dialog.open) return;
+    if (session.frame) cancelAnimationFrame(session.frame);
+    session.canvas.width = session.canvas.height = 1;
+    if (session.reference) session.reference.width = session.reference.height = 1;
+    preview.width = preview.height = 1;
+    session = null;
+  });
+
+  function open(source, onApply, prior = null) {
+    const { width, height } = source;
+    const cut = TryCutout.extract(source);
+    const initial = {
+      remove: cut.removed, strength: 32, sample: null,
+      crop: { x: 0, y: 0, width, height }, split: cut.splitX,
+      half: cut.splitX ? 'left' : 'all', anchor: null, strokes: []
+    };
+    const canvas = Studio.makeCanvas(cut);
+    const ctx = canvas.getContext('2d');
+    session = {
+      source, onApply, initial, state: prior || initial,
+      canvas, ctx, work: ctx.createImageData(width, height),
+      history: [], tool: 'anchor', diameter: 18, tolerance: 32
+    };
+    length.value = prior?.lengthMm ?? '';
+    surface.classList.remove('dark');
+    press(byId('backdrop'), false);
+    dialog.showModal();
+    view.pan = false;
+    press(byId('cutPan'), false);
+    rebuild(true, false, prior ? null : cut);
+  }
+
+  globalThis.TryProduct = { open };
+})();
