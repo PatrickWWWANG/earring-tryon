@@ -11,6 +11,7 @@ test-photos/
 # Generated outputs
 # Local exports, audit archives and unpacked private inputs
 *.zip
+*.eryubox
 base.png
 result.png
 alpha.png

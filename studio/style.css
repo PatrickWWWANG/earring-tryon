@@ -187,11 +187,30 @@ b { font-weight:600; color:var(--ink) }
 .number { border-top:1px solid var(--rule); padding:10px 0; font-size:13px }
 .number input,#pieceName { font-size:16px; color:var(--ink); padding:7px 10px; border:1px solid #d8d1c6; background:#fff; border-radius:9px; min-width:0; width:100px }
 #pieceName { flex:1 }
-#savedPieces { margin-top:18px; font-size:14px; line-height:1.6; color:var(--muted) }
+#closetBox .copy { margin:10px 0 14px; font-size:13px }
+#boxCount { color:#825421; background:var(--cream); padding:5px 10px; border-radius:20px; font-size:12px; font-variant-numeric:tabular-nums; white-space:nowrap }
+#boxCount:empty { display:none }
+#savePiece { padding:0 16px; min-height:42px }
+#pieceName { min-height:42px }
+.box-storage { margin:14px 0; padding:11px 14px 13px; background:var(--tint); border-radius:14px; font-size:13px; line-height:1.55 }
+.box-storage .line,.box-storage .row { gap:6px }
+.box-storage .line { min-height:30px; font-weight:550 }
+.box-storage .line svg { width:17px; color:var(--brass) }
+.box-storage p { font-size:12px; color:var(--muted) }
+#requestPersistence { color:#835421; padding:8px 0; font-size:13px }
+#persistence[data-granted] { color:#3a6046 }
+#boxWarning:not(:empty),#boxMessage:not(:empty) { margin-top:8px; font-size:13px; color:#3a6046 }
+#boxWarning:not(:empty),#boxMessage[data-warning] { color:#974628 }
+.box-actions { margin:10px 0 8px }
+.box-actions:last-child { margin-bottom:0 }
+.box-actions > :is(button,a.primary) { flex:1; min-height:41px; font-size:13px; padding:0 6px; gap:5px }
+.box-actions .outline { background:white }
+#savedPieces { font-size:14px; line-height:1.6; color:var(--muted) }
 #savedPieces .line { padding:5px; border-top:1px solid var(--rule); gap:8px }
 #savedPieces button:first-child { text-align:left; overflow-wrap:anywhere; white-space:normal; color:var(--ink) }
-#savedPieces button:last-child { padding:10px }
-#savedPieces canvas { width:56px; height:56px; border-radius:8px; background:var(--tint) }
+#savedPieces button:last-child { padding:12px 6px; font-size:13px }
+#savedPieces canvas { width:56px; height:56px; flex-shrink:0; border-radius:8px; background:var(--tint) }
+#piecePages { margin-top:8px; color:var(--muted); font-size:13px }
 #lookList { display:grid; gap:13px; grid-template-columns:repeat(2,minmax(0,1fr)); margin-bottom:20px }
 #lookList div { position:relative }
 #lookList canvas { width:100%; aspect-ratio:1; object-fit:contain; border-radius:12px; background:var(--tint) }
@@ -309,6 +328,9 @@ b { font-weight:600; color:var(--ink) }
   .stage { height:80vh }
 }
 @media (max-width:370px) {
+  #closetTitle { font-size:20px; letter-spacing:0 }
+  #boxCount { font-size:11px; padding:4px 6px }
+  .box-storage { padding:10px }
   .actions { gap:2px }
   .history .icon { width:29px }
   .identity span { font-size:23px }

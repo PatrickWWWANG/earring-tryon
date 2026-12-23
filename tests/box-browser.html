@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="icon" href="data:,">
+  <title>Jewelry box browser tests</title>
+  <style>
+    body { margin: 16px; font: 15px/1.45 system-ui, sans-serif; }
+    h1 { font-size: 20px; }
+    [data-status="pass"] { color: #146b41; }
+    [data-status="fail"] { color: #aa1c2c; }
+    iframe { width: 100%; height: 780px; border: 0; }
+  </style>
+  <script src="./box-browser.js" defer></script>
+</head>
+<body>
+  <h1 id="result" data-status="running" role="status">Testing the jewelry box…</h1>
+  <ol></ol>
+  <iframe title="Editor under test"></iframe>
+</body>
+</html>

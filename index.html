@@ -16,6 +16,8 @@
   <script defer src="studio/engine.js"></script>
   <script defer src="studio/cutout.js"></script>
   <script defer src="studio/product.js"></script>
+  <script defer src="studio/box-backup.js"></script>
+  <script defer src="studio/box-store.js"></script>
   <script defer src="studio/box.js"></script>
   <script defer src="studio/placement.js"></script>
   <script defer src="studio/fit.js"></script>
@@ -238,10 +240,39 @@
     </div>
   </dialog>
   <dialog id="closetBox" aria-labelledby="closetTitle">
-    <div class="line"><h2 id="closetTitle">我的首饰盒</h2><button class="icon" data-close aria-label="关闭"><i data-icon="close"></i></button></div>
-    <p class="copy">可将抠好的耳饰、耳针位置和长度保存在本机，换照片也能继续用。不会保存人像，清除浏览器数据会移除收藏。</p>
-    <div class="row" id="saveRow"><input type="text" id="pieceName" placeholder="耳饰名称" aria-label="耳饰名称" maxlength="18"><button class="primary" id="savePiece">收藏当前耳饰</button></div>
-    <div id="savedPieces"></div>
+    <div class="line">
+      <div class="row"><h2 id="closetTitle">我的首饰盒</h2><span id="boxCount"></span></div>
+      <button class="icon" data-close aria-label="关闭"><i data-icon="close"></i></button>
+    </div>
+    <p class="copy">收藏仅保存在本机，用同一浏览器打开本站才能看到。换设备、换浏览器或清除网站数据前，请先导出备份。</p>
+    <div class="row" id="saveRow" hidden><input type="text" id="pieceName" placeholder="耳饰名称" aria-label="耳饰名称" maxlength="18"><button class="primary" id="savePiece" disabled>收藏当前耳饰</button></div>
+    <section class="box-storage" aria-label="本机存储与备份">
+      <div class="line">
+        <span class="row"><i data-icon="shield"></i><span id="persistence"></span></span>
+        <button id="requestPersistence" hidden>申请长期保存</button>
+      </div>
+      <p id="boxSpace"></p>
+      <p id="boxWarning" role="status"></p>
+      <div class="row box-actions">
+        <button class="outline" id="exportBox" disabled><i data-icon="download"></i>导出备份</button>
+        <button class="outline" id="importBox" disabled><i data-icon="upload"></i>导入备份</button>
+        <input type="file" id="importFile" aria-label="选择首饰盒备份文件" hidden>
+      </div>
+      <p>备份含耳饰抠图、名称、佩戴点和尺寸，不含试戴人像。文件未加密，请妥善保管。</p>
+      <p id="boxMessage" role="status" aria-live="polite"></p>
+      <div class="row box-actions" id="backupReady" hidden>
+        <a id="downloadBox" class="primary" download>下载备份</a>
+        <button class="outline" id="shareBox" hidden>分享或存到文件</button>
+      </div>
+      <div class="row box-actions" id="importReview" hidden>
+        <button class="outline" id="cancelImport">取消</button>
+        <button class="primary" id="confirmImport">确认导入</button>
+      </div>
+    </section>
+    <div id="savedPieces" aria-label="已收藏的耳饰"></div>
+    <nav class="line" id="piecePages" aria-label="收藏翻页" hidden>
+      <button class="outline" id="prevPieces">上一页</button><span id="piecePage"></span><button class="outline" id="nextPieces">下一页</button>
+    </nav>
   </dialog>
   <dialog id="looksBox" aria-labelledby="looksTitle">
     <div class="line"><h2 id="looksTitle">款式对比</h2><button class="icon" data-close aria-label="关闭"><i data-icon="close"></i></button></div>

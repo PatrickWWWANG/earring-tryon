@@ -34,9 +34,19 @@ The editor can search overlapping crops, compensate for low contrast and retry r
 - Review the highlighted repair, disable automatic removal or restore a mistaken selection with the brush. Faint, dark, overlapping or partially hidden jewelry can be missed. Local repair estimates what was behind an object.
 - Drag either earring or adjust size, rotation, mirror direction, brightness and warmth. Link a pair to change both sides. Calibrate scale with the length of the piece and a reference near the ear. Paint a protected area or limit edits to a specific ear region for extra control.
 
-Save up to 16 uploaded cutouts in the local jewelry box. They stay in this browser on this site until removed or site data is cleared. Compare up to four looks in memory for the current portrait. Switching portraits or refreshing clears the comparison list.
+Compare up to four looks in memory for the current portrait. Switching portraits or refreshing clears the comparison list.
 
 Only visible earring pixels and the active automatic or hand-painted repair area may change relative to the browser-decoded portrait. The optional audit ZIP contains the **private portrait** and masks. Keep it outside the website. See [Design and verification](./DESIGN.md) for the pixel guarantee, limitations and independent checks.
+
+### Jewelry box and backups
+
+Save up to 100 named cutouts in the jewelry box. Existing collections carry over at the same origin in the same browser profile. An embedded browser, an external browser and a different domain can each have a separate collection. There is no account or cloud copy.
+
+1. Open the jewelry box. Where supported, request persistent storage to reduce automatic eviction. The browser decides whether to grant it. Clearing site data can still delete the collection. The usage and quota estimates apply to the whole site.
+2. Export the collection on the device and in the browser where the pieces are visible. Check that the `.eryubox` file was saved before clearing any data. A retry link and, on supported devices, a system file share action are available. File handling depends on the host app.
+3. Transfer the file privately. On the destination, import it, review the number of additions and duplicates, then confirm. A matching name, cutout and placement settings count as a duplicate. A different design with the same name stays separate. If the merged collection would exceed 100, no entries are added.
+
+Backups require HTTPS or localhost. An unencrypted backup holds saved cropped product pixels (including transparent pixels), names, attachment points, scale ratios and optional lengths. Portraits, comparison frames and editing sessions are excluded. Keep the file private. Large collections can take substantial space on a phone.
 
 ## Deploy on EdgeOne Pages
 
@@ -63,6 +73,8 @@ Install Python and Pillow for the WebP fixtures. The [catalog tests](./tests/cat
 The [placement tests](./tests/placement.test.cjs) transform one bundled portrait. The [repair tests](./tests/removal-range.test.cjs) generate local scenes with varied lighting, face widths and distractions. They check mask precision, coverage and attachment error. The [contact shadow tests](./tests/drop-boundary.test.cjs) check removal near intact skin and hollow jewelry. The [earlobe tests](./tests/lobe-contour.test.cjs) measure contour position, abrupt steps, blur and color error against known clean patches. They also check that two ears use independent curves and that a changed attachment invalidates an old preview. These controlled tests detect regressions. They cannot estimate accuracy on the population of real uploads.
 
 While the local server is running, open the [browser smoke test](http://127.0.0.1:8080/tests/browser.html) and look for `PASS`. After building, run the [full browser test](http://127.0.0.1:8080/tests/browser.html?dist&ai) for the deployed layout, including real segmentation inference on a multicolor background. The optional [offline checker](./verify_pixels.py) runs separately from the app.
+
+The [jewelry box browser test](http://127.0.0.1:8080/tests/box-browser.html?dist) runs against the build on localhost with a temporary database. It exercises legacy data, storage permission handling, backup integrity, merge previews, rollback, concurrent writes and capacity.
 
 ```sh
 python -m pip install Pillow numpy

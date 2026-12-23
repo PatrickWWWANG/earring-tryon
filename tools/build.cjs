@@ -29,6 +29,8 @@ const publicFiles = [
   'studio/placement.js',
   'studio/removal.js',
   'studio/audit.js',
+  'studio/box-backup.js',
+  'studio/box-store.js',
   'studio/box.js',
   'studio/assets/vision/blaze_face_short_range.tflite',
   'studio/assets/vision/LICENSE.txt',
