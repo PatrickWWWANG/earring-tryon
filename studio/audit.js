@@ -182,16 +182,16 @@
       '这两张图统一编码为 8 位 sRGB 真彩 PNG，文件字节与输入文件或下载文件可能不同。',
       'alpha.png 是经过遮挡和边缘处理的新耳饰透明度，多层重叠时合并。非零像素允许修改。',
       masks.zone ? 'zone.png 是手动指定的允许区域，非零笔迹按白色保存。' :
-        'zone.png 为自动计算的外框。每只可见耳饰与整组修补笔迹分别取紧贴像素的矩形，再合并。自动外框未经过独立人工确认。',
-      '允许区域用于限制修改范围。耳饰镂空间隙仍受保护，除非另有修补笔迹。'
+        'zone.png 为自动计算的外框。每只可见耳饰与整组修补区分别取紧贴像素的矩形，再合并。自动外框未经过独立人工确认。',
+      '允许区域用于限制修改范围。耳饰镂空间隙仍受保护，除非另有修补区。'
     ];
     let command = 'python verify_pixels.py --base base.png --result result.png --alpha alpha.png --zone zone.png';
     if (masks.old) {
-      details.push('old.png 的白色像素为旧耳饰修补笔迹，包含半透明笔触涉及的像素。');
+      details.push('old.png 的白色像素为旧耳饰修补区，包含半透明笔触涉及的像素。');
       command += ' --old old.png';
     }
     if (masks.protect) {
-      details.push('protect.png 的白色像素为保护区，不得与修补笔迹或可见耳饰重叠。');
+      details.push('protect.png 的白色像素为保护区，不得与修补区或可见耳饰重叠。');
       command += ' --protect protect.png';
     }
     details.push('仅校验指定范围外的像素一致性，不能判断佩戴效果或蒙版是否合理。',

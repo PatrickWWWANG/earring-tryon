@@ -2,6 +2,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { createHash } = require('node:crypto');
 
 const root = fs.realpathSync(path.resolve(__dirname, '..'));
 const output = path.join(root, 'dist');
@@ -11,7 +12,20 @@ const publicFiles = [
   'index.html',
   'studio/style.css',
   'studio/app.js',
+  'studio/fit.js',
+  'studio/old-model.js',
+  'studio/segment.js',
+  'studio/assets/segmentation/worker.js',
+  'studio/assets/segmentation/ort.wasm.bundle.min.mjs',
+  'studio/assets/segmentation/ort-wasm-simd-threaded.wasm',
+  'studio/assets/segmentation/u2netp.onnx',
+  'studio/assets/segmentation/NOTICE.txt',
+  'studio/assets/segmentation/LICENSE-ONNX-RUNTIME.txt',
+  'studio/assets/segmentation/LICENSE-U2NET.txt',
+  'studio/assets/segmentation/LICENSE-REMBG.txt',
+  'studio/assets/segmentation/ThirdPartyNotices.txt',
   'studio/placement.js',
+  'studio/removal.js',
   'studio/audit.js',
   'studio/box.js',
   'studio/assets/vision/blaze_face_short_range.tflite',
@@ -75,6 +89,18 @@ inspectOutput(output);
 for (const [name, source] of assets) {
   const target = checkedPath(output, name);
   fs.mkdirSync(path.dirname(target), { recursive: true });
-  fs.copyFileSync(source, target);
+  if (name === 'index.html') {
+    // Older WebViews can retain individual scripts between deployments.
+    // Pin every script and stylesheet to the bytes in this release.
+    const page = fs.readFileSync(source, 'utf8').replace(
+      /(?:src|href)="(studio\/[\w./-]+\.(?:css|js))"/g, (attribute, file) => {
+        if (!assets.has(file)) throw new Error('Missing page asset: ' + file);
+        const digest = createHash('sha256').update(fs.readFileSync(assets.get(file))).digest('hex');
+        return attribute.slice(0, -1) + '?v=' + digest.slice(0, 12) + '"';
+      });
+    fs.writeFileSync(target, page);
+  } else {
+    fs.copyFileSync(source, target);
+  }
 }
 console.log('Prepared ' + assets.size + ' public files in dist/.');

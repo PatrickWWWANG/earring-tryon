@@ -1,0 +1,40 @@
+Local jewelry segmentation
+==========================
+
+U²-NetP
+-------
+
+This directory contains the compact U²-NetP salient object detector from
+Xuebin Qin, Zichen Zhang, Chenyang Huang, Masood Dehghan, Osmar R. Zaiane
+and Martin Jagersand, "U²-Net: Going Deeper with Nested U-Structure for
+Salient Object Detection", Pattern Recognition 106 (2020), 107404.
+Upstream project and Apache License 2.0
+https://github.com/xuebinqin/U-2-Net
+https://github.com/xuebinqin/U-2-Net/blob/master/LICENSE
+See LICENSE-U2NET.txt.
+
+The unmodified ONNX model is distributed by Daniel Gatis's rembg project.
+https://github.com/danielgatis/rembg/releases/download/v0.0.0/u2netp.onnx
+https://github.com/danielgatis/rembg/blob/main/rembg/sessions/u2netp.py
+https://github.com/danielgatis/rembg/blob/main/rembg/sessions/base.py
+See LICENSE-REMBG.txt for the rembg MIT license.
+
+u2netp.onnx
+SHA-256 309c8469258dda742793dce0ebea8e6dd393174f89934733ecc8b14c76f4ddd8
+
+ONNX Runtime Web
+----------------
+
+Unmodified files from Microsoft onnxruntime-web 1.31.1, dist/ directory
+https://registry.npmjs.org/onnxruntime-web/-/onnxruntime-web-1.31.1.tgz
+https://github.com/microsoft/onnxruntime/tree/v1.31.1
+Copyright (c) Microsoft Corporation. All rights reserved.
+See LICENSE-ONNX-RUNTIME.txt (MIT) and ThirdPartyNotices.txt.
+
+ort.wasm.bundle.min.mjs
+SHA-256 51bd7168175767324ab0acfcfc4ca94a096a3826e3ebac9ccc4f195eb865f8dd
+ort-wasm-simd-threaded.wasm
+SHA-256 4b884c203b0fa48d057be3332c65513ff85aa3c5bddd6946acc0fab7ecda001d
+
+The application supplies worker.js and the resizing and mask refinement
+in studio/segment.js. Inference runs on one thread in a same-origin worker.

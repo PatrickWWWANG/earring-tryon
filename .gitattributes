@@ -1,3 +1,7 @@
 * text=auto eol=lf
 *.webp binary
 *.tflite binary
+*.onnx binary
+*.wasm binary
+studio/assets/segmentation/*.mjs binary
+studio/assets/segmentation/*.txt binary

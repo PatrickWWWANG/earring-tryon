@@ -25,6 +25,42 @@
     return Math.min(255, Math.max(largest, -smallest, (largest - smallest) * 1.25));
   }
 
+  // Fit a smooth tabletop or studio backdrop. Corner medians tolerate JPEG
+  // artifacts. The entire border must agree with the fit before we use it.
+  function fitGradient(w, h, data) {
+    const cw = Math.min(24, Math.ceil(w * 0.04));
+    const ch = Math.min(24, Math.ceil(h * 0.04));
+    if (w <= cw || h <= ch) return null;
+    const corners = [];
+    for (const top of [0, h - ch]) {
+      for (const left of [0, w - cw]) {
+        const channels = [new Uint16Array(256), new Uint16Array(256), new Uint16Array(256)];
+        let count = 0;
+        for (let y = top; y < top + ch; y++) {
+          for (let x = left; x < left + cw; x++) {
+            const i = (y * w + x) * 4;
+            if (data[i + 3] < 240) continue;
+            for (let c = 0; c < 3; c++) channels[c][data[i + c]]++;
+            count++;
+          }
+        }
+        if (count < cw * ch * 0.7) return null;
+        corners.push(channels.map(hist => percentile(hist, Math.ceil(count / 2))));
+      }
+    }
+    const [tl, tr, bl, br] = corners;
+    const x0 = (cw - 1) / 2, y0 = (ch - 1) / 2;
+    return tl.map((v, c) => {
+      const dx = (tr[c] - v) / (w - cw), dy = (bl[c] - v) / (h - ch);
+      const cross = (br[c] - bl[c] - tr[c] + v) / ((w - cw) * (h - ch));
+      return [v - x0 * dx - y0 * dy + x0 * y0 * cross, dx - y0 * cross, dy - x0 * cross, cross];
+    });
+  }
+
+  function valueAt(channel, x, y) {
+    return Math.max(0, Math.min(255, channel[0] + channel[1] * x + y * (channel[2] + channel[3] * x)));
+  }
+
   function backdrop({ width: w, height: h, data }, sample) {
     const red = new Uint32Array(256);
     const green = new Uint32Array(256);
@@ -60,6 +96,22 @@
       spread[Math.round(d)]++;
     }
     const noise = count ? percentile(spread, Math.ceil(count * 0.78)) : 255;
+    if (!sample && noise >= 5 && count >= 12) {
+      const gradient = fitGradient(w, h, data);
+      if (gradient) {
+        spread.fill(0);
+        for (const i of indices) {
+          const p = i / 4, x = p % w, y = Math.floor(p / w);
+          const d = contrast(data[i] - valueAt(gradient[0], x, y),
+            data[i + 1] - valueAt(gradient[1], x, y), data[i + 2] - valueAt(gradient[2], x, y));
+          spread[Math.round(d)]++;
+        }
+        const residual = percentile(spread, Math.ceil(count * 0.9));
+        if (residual <= 8 && residual <= noise - 3) {
+          return { rgb, noise: residual, confident: true, gradient };
+        }
+      }
+    }
     return { rgb, noise, confident: count > 0 && noise <= 22 };
   }
 
@@ -72,15 +124,22 @@
     return false;
   }
 
-  function key(image, background, threshold) {
+  function key(image, background, threshold, gradient) {
     const { width: w, height: h, data: source } = image;
-    const [r, g, b] = background;
+    let [r, g, b] = background;
     const result = new Uint8ClampedArray(source);
     const distance = new Uint8Array(w * h);
     const fade = 10 + threshold * 0.68;
     const solid = threshold + fade;
-    for (let p = 0, i = 0; p < distance.length; p++, i += 4) {
-      if (source[i + 3]) {
+    for (let y = 0, p = 0; y < h; y++) {
+      for (let x = 0; x < w; x++, p++) {
+        const i = p * 4;
+        if (!source[i + 3]) continue;
+        if (gradient) {
+          r = valueAt(gradient[0], x, y);
+          g = valueAt(gradient[1], x, y);
+          b = valueAt(gradient[2], x, y);
+        }
         distance[p] = Math.round(contrast(source[i] - r, source[i + 1] - g, source[i + 2] - b));
       }
     }
@@ -124,6 +183,11 @@
           const opacity = Math.round(a * coverage);
           result[i + 3] = opacity;
           if (opacity) {
+            if (gradient) {
+              r = valueAt(gradient[0], x, y);
+              g = valueAt(gradient[1], x, y);
+              b = valueAt(gradient[2], x, y);
+            }
             const inverse = a / opacity;
             result[i] = r + (source[i] - r) * inverse;
             result[i + 1] = g + (source[i + 1] - g) * inverse;
@@ -215,8 +279,20 @@
       }
       capWidth = Math.max(capWidth, x2 - x1 + 1);
     }
-    const targetX = total ? moment / total : startX + width / 2;
-    const targetY = startY + (width >= height * 0.78 ? height / 2
+    // A hoop's center is empty. Aim near the upper rim even if a clasp on
+    // one side is taller, or the lower rim is closer to the visual center.
+    let hoop = false;
+    if (width >= 0.55 * height && width <= 1.7 * height) {
+      const x0 = startX + Math.floor(width * 0.4), x1 = endX - Math.floor(width * 0.4);
+      const y0 = startY + Math.floor(height * 0.4), y1 = endY - Math.floor(height * 0.4);
+      let center = 0;
+      for (let y = y0; y < y1; y++) {
+        for (let x = x0; x < x1; x++) center += data[(y * w + x) * 4 + 3];
+      }
+      hoop = center < (x1 - x0) * (y1 - y0) * 24;
+    }
+    const targetX = total && !hoop ? moment / total : startX + width / 2;
+    const targetY = startY + (hoop ? height * 0.16 : width >= height * 0.78 ? height / 2
       : Math.min(height * 0.3, Math.max(0.5, capWidth / 2)));
     let best = Infinity, anchorX = targetX, anchorY = targetY;
     // Snap the estimate onto the actual jewelry, even for a hollow hoop.
@@ -353,12 +429,12 @@
     checkImage(image);
     if (!['auto', 'remove', 'keep'].includes(mode)) throw new TypeError('无法识别抠图模式，请重新选择。');
     const { width, height, data: original } = image;
-    const { rgb: background, noise, confident } = backdrop(image, sample);
+    const { rgb: background, noise, confident, gradient } = backdrop(image, sample);
     let data, removed = false;
     if (mode === 'remove' || (mode === 'auto' && confident && !hasAlpha(original))) {
       const amount = Number.isFinite(+strength) ? Math.max(0, Math.min(100, +strength)) : 32;
       const threshold = 74 * Math.pow(amount / 100, 1.35) + (sample ? 0 : Math.min(7, noise * 0.65));
-      const result = key(image, background, threshold);
+      const result = key(image, background, threshold, gradient);
       // A uniform image or a badly keyed border should stay editable in Auto.
       if (mode === 'remove' ||
           (result.remaining >= 32 && result.erased > width * height * 255 * 0.015)) {
@@ -371,7 +447,118 @@
     return { ...output, removed, background, ...analyze(output) };
   }
 
-  const api = { extract, analyze, selectRegion, applyRegion };
+  // A large empty span between substantial objects is ambiguous unless it
+  // corresponds to the detected left/right pair.
+  function unexplainedGap(masses, total, limit, split = null) {
+    let before = 0, gap = 0;
+    for (let i = 0; i < masses.length; i++) {
+      if (!masses[i]) {
+        gap++;
+        continue;
+      }
+      if (gap > limit && before > total * 0.05 && before < total * 0.95 &&
+          !(split !== null && i - gap <= split && split < i)) return true;
+      before += masses[i];
+      gap = 0;
+    }
+    return false;
+  }
+
+  // Automatic placement must never paste an unkeyed photo onto the portrait.
+  // Reject uncertain results here, but leave extract() permissive for editing.
+  function isolate(image) {
+    const cut = extract(image);
+    const { width: w, height: h, data } = cut;
+    const size = w * h;
+    if (!cut.bounds) return null;
+    let visible = 0, total = 0;
+    for (let i = 3; i < data.length; i += 4) {
+      if (!data[i]) continue;
+      visible++;
+      total += data[i];
+    }
+    if (visible < 6 || visible > size * 0.95 || total < 4 * 255) return null;
+
+    // Eight neighbors keep fine diagonal chains together. Save discarded
+    // components as an ordinary selection so the editor can replay the mask.
+    const seen = new Uint8Array(size);
+    const queue = new Uint32Array(visible);
+    const dust = Math.max(2, Math.min(64, total / 255 * 0.0005));
+    let count = 0, mask = null, removed = 0, largest = 0, edges = 0;
+    function visit(p) {
+      if (seen[p] || !data[p * 4 + 3]) return;
+      seen[p] = 1;
+      queue[count++] = p;
+    }
+    for (let seed = 0; seed < size; seed++) {
+      if (seen[seed] || !data[seed * 4 + 3]) continue;
+      count = 0;
+      visit(seed);
+      let mass = 0, border = 0;
+      for (let head = 0; head < count; head++) {
+        const p = queue[head], x = p % w;
+        const alpha = data[p * 4 + 3];
+        mass += alpha;
+        if (!x || x === w - 1 || p < w || p >= size - w) border += alpha;
+        for (let row = p < w ? p : p - w; row <= p + w && row < size; row += w) {
+          if (x) visit(row - 1);
+          if (row !== p) visit(row);
+          if (x + 1 < w) visit(row + 1);
+        }
+      }
+      if (mass <= dust * 255 && count <= dust * 4) {
+        if (!mask) mask = new Uint8Array(Math.ceil(size / 8));
+        for (let j = 0; j < count; j++) {
+          const p = queue[j];
+          mask[p >> 3] |= 1 << (p & 7);
+          data[p * 4 + 3] = 0;
+        }
+        removed += count;
+        total -= mass;
+      } else {
+        largest = Math.max(largest, mass);
+        edges += border;
+      }
+    }
+    visible -= removed;
+    if (visible < 6 || total < 4 * 255 || largest < total * 0.22 ||
+        edges > 0.2 * (w + h) * 2 * 255) return null;
+    if (mask) {
+      cut.excluded = { width: w, height: h, offset: 0, mask, count: removed };
+      Object.assign(cut, analyze(cut));
+    }
+    // A nearly solid inset rectangle is usually the frame of a product photo.
+    const area = cut.bounds.width * cut.bounds.height;
+    if (area > size * 0.5 && visible > area * 0.97) return null;
+    const cols = new Float64Array(w), rows = new Float64Array(h);
+    for (let y = 0, i = 3; y < h; y++) {
+      for (let x = 0; x < w; x++, i += 4) {
+        if (!data[i]) continue;
+        cols[x] += data[i];
+        rows[y] += data[i];
+      }
+    }
+    if (unexplainedGap(cols, total, cut.bounds.width * 0.12, cut.splitX) ||
+        unexplainedGap(rows, total, cut.bounds.height * 0.22)) return null;
+    return cut;
+  }
+
+  // Reserve model downloads for real scenes. Already-transparent assets
+  // have a matte from the photographer and blank swatches have no subject.
+  function needsModel(image, hasCutout) {
+    checkImage(image);
+    if (hasAlpha(image.data)) return false;
+    const edge=backdrop(image);
+    if (hasCutout && edge.confident && edge.noise<=12) return false;
+    const channels=image.data;
+    for (let i=4;i<channels.length;i+=4) {
+      if (Math.max(Math.abs(channels[i]-channels[0]),Math.abs(channels[i+1]-channels[1]),
+          Math.abs(channels[i+2]-channels[2]))>10) return true;
+    }
+    return false;
+  }
+
+  const api = { extract, analyze, selectRegion, applyRegion, isolate, needsModel };
   if (typeof module === 'object' && module.exports) module.exports = api;
   root.TryCutout = api;
 })(globalThis);

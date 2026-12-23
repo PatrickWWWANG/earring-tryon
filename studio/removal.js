@@ -1,0 +1,368 @@
+/* Conservative local proposals for existing jewelry. Only a small window
+ * around each estimated lobe is analyzed. No portrait pixels are modified. */
+(function (root) {
+  'use strict';
+
+  function windowAt(base, point, faceWidth) {
+    const step = Math.max(1, Math.ceil(faceWidth / 920));
+    const x = Math.max(0, Math.floor(point.x - faceWidth * 0.19));
+    const y = Math.max(0, Math.floor(point.y - faceWidth * 0.165));
+    const right = Math.min(base.width, Math.ceil(point.x + faceWidth * 0.19));
+    const bottom = Math.min(base.height, Math.ceil(point.y + faceWidth * 0.56));
+    const w = Math.floor((right-x)/step), h = Math.floor((bottom-y)/step);
+    const data = new Uint8Array(w*h*3);
+    for (let j=0, k=0; j<h; j++) {
+      for (let i=0; i<w; i++) {
+        let r=0, g=0, b=0;
+        for (let v=0; v<step; v++) {
+          let p = ((y+j*step+v)*base.width+x+i*step)*4;
+          for (let u=0; u<step; u++,p+=4) {
+            r+=base.data[p]; g+=base.data[p+1]; b+=base.data[p+2];
+          }
+        }
+        const area=step*step;
+        data[k++]=r/area; data[k++]=g/area; data[k++]=b/area;
+      }
+    }
+    return { x,y,w,h,data,step, unit:faceWidth/step, px:(point.x-x)/step, py:(point.y-y)/step };
+  }
+
+  // Measure the prevailing warm hue in a ring around the lobe. Gold usually
+  // has more green relative to red and blue than nearby skin under the same light.
+  function material({w,h,data,unit,px,py}) {
+    const hue = [];
+    for (let y=0; y<h && y<py+unit*0.15; y+=2) {
+      for (let x=0; x<w; x+=2) {
+        const d=(x-px)**2+(y-py)**2;
+        if (d<(unit*0.085)**2 || d>(unit*0.15)**2) continue;
+        const k=3*(x+w*y), r=data[k], g=data[k+1], b=data[k+2];
+        if (r>g+8 && g>b+5 && g>45) hue.push(2*g-r-b);
+      }
+    }
+    hue.sort((a,b)=>a-b);
+    const warm = hue.length>=12 ? hue[Math.floor(hue.length/2)] : -6;
+    const weak = new Uint8Array(w*h), strong = new Uint8Array(w*h);
+    for (let p=0, k=0; p<w*h; p++,k+=3) {
+      const r=data[k], g=data[k+1], b=data[k+2];
+      const rg=r-g, gb=g-b, yellow=gb-rg, cool=Math.max(g-r,b-g,b-r);
+      const gold = r>=85 && gb>19 && yellow>Math.max(5,warm+9);
+      const silver = g>=76 && b>=61 && rg<g*0.16 && gb<g*0.19 && r-b<g*0.24;
+      const color = cool>14 && Math.max(g,b)>41 || rg>56 && gb<8 && r>115;
+      if (gold || silver || color) {
+        weak[p]=1;
+        if ((gold && yellow>Math.max(14,warm+18) && gb>29 && r>128) ||
+            (silver && g>131 && r-b<g*0.16 && rg<g*0.12) ||
+            (color && (cool>30 && Math.max(g,b)>65 || rg>86 && gb<4))) strong[p]=1;
+      }
+    }
+    return {weak,strong};
+  }
+
+  // Separable square morphology. The border is deliberately left intact
+  // so a white background touching the edge cannot become a closed object.
+  function morph(src,w,h,radius,dilate) {
+    const mid=new Uint8Array(w*h), out=new Uint8Array(w*h);
+    function pass(input,output,stride,length,count,offset) {
+      for (let line=0; line<count; line++) {
+        const first=line*offset;
+        let sum=0;
+        for (let i=0; i<radius; i++) sum+=input[first+i*stride];
+        for (let i=0; i<length; i++) {
+          if (i+radius<length) sum+=input[first+(i+radius)*stride];
+          if (i>radius) sum-=input[first+(i-radius-1)*stride];
+          const span=1+Math.min(i,radius)+Math.min(length-1-i,radius);
+          output[first+i*stride]=dilate ? +(sum>0) : +(sum===span);
+        }
+      }
+    }
+    pass(src,mid,1,w,h,w);
+    pass(mid,out,w,h,w,1);
+    return out;
+  }
+
+  // Components are measured in face-relative units. Small enclosed shadows
+  // can be filled, while the opening of a hoop should remain untouched.
+  function visit(bits,w,h,value,callback) {
+    const seen=new Uint8Array(bits.length), queue=new Int32Array(bits.length);
+    const offsets=[1,-1,w,-w];
+    for (let i=0; i<bits.length; i++) {
+      if (seen[i] || bits[i]!==value) continue;
+      let n=1,left=w,right=-1,top=h,bottom=-1;
+      queue[0]=i;
+      seen[i]=1;
+      for (let j=0; j<n; j++) {
+        const p=queue[j], x=p%w, y=(p-x)/w;
+        left=Math.min(left,x); right=Math.max(right,x);
+        top=Math.min(top,y); bottom=Math.max(bottom,y);
+        for (const d of offsets) {
+          if (d===1 && x===w-1 || d===-1 && x===0) continue;
+          const q=p+d;
+          if (bits[q]===value && !seen[q]) {
+            seen[q]=1; queue[n++]=q;
+          }
+        }
+      }
+      if (!left || !top || right===w-1 || bottom===h-1) continue;
+      callback(queue.subarray(0,n),left,top,right,bottom);
+    }
+  }
+
+  function candidates(view) {
+    const {w,h,data,unit,px,py}=view;
+    const {weak,strong}=material(view);
+    const close=Math.max(1, Math.round(unit*0.0035));
+    const bits=morph(morph(weak,w,h,close,true),w,h,close,false);
+    visit(bits,w,h,0,pixels=>{
+      if (pixels.length<=unit*unit*0.0017) {
+        for (const p of pixels) bits[p]=1;
+      }
+    });
+    const pieces=[];
+    const edge=Math.max(1, Math.round(unit*0.004));
+    visit(bits,w,h,1,(pixels,left,top,right,bottom)=>{
+      const width=right-left+1, height=bottom-top+1, n=pixels.length;
+      if (n<Math.max(9,unit*unit*0.00015) || n>unit*unit*0.063 ||
+          width>unit*0.287 || height>unit*0.59 || width<unit*0.01 || height<unit*0.01 ||
+          width>height*2.6 || height>width*9 || n<width*height*0.15) return;
+      let evidence=0, count=0, contrast=0, sharp=0;
+      for (const p of pixels) {
+        evidence+=strong[p];
+        const x=p%w, y=(p-x)/w;
+        if (x<edge || y<edge || x>=w-edge || y>=h-edge) continue;
+        for (const d of [1,-1,w,-w]) {
+          if (bits[p+d]) continue;
+          const a=(p-d*(edge-1))*3,b=(p+d*edge)*3;
+          const delta=Math.max(Math.abs(data[a]-data[b]),Math.abs(data[a+1]-data[b+1]),
+            Math.abs(data[a+2]-data[b+2]));
+          count++;
+          contrast+=delta;
+          if (delta>=32) sharp++;
+        }
+      }
+      if (evidence<Math.max(5,n*0.16) || !count || sharp/count<0.34 || contrast/count<31) return;
+      const dx=Math.max(left-px,px-right,0),dy=Math.max(top-py,py-bottom,0);
+      const distance=Math.hypot(dx,dy)/unit;
+      const seed=distance<0.078 && top>py-unit*0.144 && top<py+unit*0.065 &&
+        n>=Math.max(25,unit*unit*0.00055) && width>=unit*0.017 && height>=unit*0.016 &&
+        (height<width*2.1 ? n>width*height*0.34 : width>=unit*0.035) &&
+        !(height>width*3 && n>width*height*0.72);
+      const score=Math.min(1,evidence/(unit*unit*0.002))+sharp/count-distance*12;
+      pieces.push({pixels:pixels.slice(),left,top,right,bottom,width,height,seed,score});
+    });
+    return pieces;
+  }
+
+  // A short rounded stud or a distinct top section separated by a neck is
+  // a useful anchor. Defer to the estimated lobe on hooks and irregular shapes.
+  function fastening(piece,view) {
+    const {left,top,width,height,pixels}=piece;
+    const {w,unit,px,py}=view;
+    const rows=new Int32Array(height);
+    for (const p of pixels) rows[Math.floor(p/w)-top]++;
+    let end=height, peak=0;
+    for (let j=0; j<height; j++) {
+      peak=Math.max(peak,rows[j]);
+      if (j>unit*0.014 && rows[j]<peak*0.48) {
+        end=j;
+        break;
+      }
+    }
+    if (end>peak*1.4 || end<peak*0.55 || peak<unit*0.017) return null;
+    let x=0,y=0,n=0,min=left+width,max=left;
+    for (const p of pixels) {
+      const col=p%w,row=(p-col)/w;
+      if (row>=top+end) continue;
+      min=Math.min(min,col); max=Math.max(max,col);
+      x+=col+0.5; y+=row+0.5; n++;
+    }
+    x/=n; y/=n;
+    if (max-min+1>peak*1.35 || n<end*(max-min+1)*0.54 ||
+        Math.hypot(x-px,y-py)>Math.min(unit*0.066,Math.max(unit*0.044,peak*0.65))) return null;
+    return {x:view.x+x*view.step,y:view.y+y*view.step};
+  }
+
+  // Build compact low-light proposals separately from the material detector.
+  // This threshold only locates outlines. Each outline must also pass the
+  // trained classifier, with enough contrast on all sides to isolate it.
+  function darkObjects(view) {
+    const {w,h,unit,px,py,data}=view;
+    const levels=[];
+    const bits=new Uint8Array(w*h);
+    const luma=i=>(data[3*i]+2*data[3*i+1]+data[3*i+2])/4;
+    const limit=Math.min(h,Math.ceil(py+0.17*unit));
+    for (let y=0; y<limit; y+=2) {
+      for (let x=0; x<w; x+=2) {
+        const r=(x-px)**2+(y-py)**2;
+        if (r>(0.076*unit)**2 && r<(0.15*unit)**2) levels.push(luma(y*w+x));
+      }
+    }
+    if (levels.length<12) return [];
+    levels.sort((a,b)=>a-b);
+    const threshold=Math.min(150,levels[Math.floor(levels.length*0.68)]*0.75);
+    if (threshold<24) return [];
+    for (let p=0; p<limit*w; p++) bits[p]=+(luma(p)<threshold);
+    const region=bits.subarray(0,limit*w);
+    // Bridge tiny gaps from a reflection without swallowing open space.
+    visit(region,w,limit,0,pixels=>{
+      if (pixels.length<unit*unit*0.0011) for (const p of pixels) bits[p]=1;
+    });
+    const proposals=[];
+    const edge=Math.max(1,Math.round(unit*0.005));
+    const directions=[1,-1,w,-w];
+    visit(region,w,limit,1,(pixels,left,top,right,bottom)=>{
+      const width=right-left+1, height=bottom-top+1, n=pixels.length;
+      if (n<Math.max(19,unit*unit*0.00045) || Math.min(width,height)<unit*0.021 ||
+          Math.max(width,height)>unit*0.155 || width>height*1.9 || height>width*1.9 ||
+          n<width*height*0.49 || left<edge || top<edge || right>=w-edge || bottom>=limit-edge ||
+          Math.hypot((left+right+1)/2-px,(top+bottom+1)/2-py)>unit*0.071) return;
+      let m=0,hi=0,sq=0,rg=0,gb=0,outer=0,outerSq=0,outerRG=0,outerGB=0;
+      let count=0,sharp=0,gradient=0;
+      let coreCount=0,coreSum=0,corePeak=0;
+      const inset=Math.max(1,Math.round(Math.min(width,height)*0.14));
+      for (const p of pixels) {
+        const tone=luma(p);
+        if (bits[p-inset] && bits[p+inset] && bits[p-inset*w] && bits[p+inset*w]) {
+          coreCount++;
+          coreSum+=tone;
+          corePeak=Math.max(corePeak,tone);
+        }
+        m+=tone; sq+=tone*tone;
+        hi=Math.max(hi,tone);
+        rg+=data[p*3]-data[p*3+1];
+        gb+=data[p*3+1]-data[p*3+2];
+        for (const d of directions) {
+          if (bits[p+d]) continue;
+          const q=p+d*edge;
+          const surround=luma(q);
+          outer+=surround; outerSq+=surround*surround;
+          outerRG+=data[q*3]-data[q*3+1];
+          outerGB+=data[q*3+1]-data[q*3+2];
+          const delta=surround-tone;
+          count++;
+          gradient+=delta;
+          if (delta>25) sharp++;
+        }
+      }
+      m/=n; rg/=n; gb/=n;
+      outer/=count; outerRG/=count; outerGB/=count;
+      if (outer-m<32 || gradient/count<18 || sharp/count<0.33) return;
+      const features=[
+        Math.sqrt(n)/unit, Math.min(width,height)/Math.max(width,height), n/(width*height),
+        count/Math.sqrt(n), m, rg, gb, hi-m, Math.sqrt(Math.max(0,sq/n-m*m)),
+        outer-m, outerRG-rg, outerGB-gb, Math.sqrt(Math.max(0,outerSq/count-outer*outer)),
+        gradient/count, sharp/count, Math.hypot(rg,gb)/(m+10)
+      ];
+      // A flat warm spot can be natural pigmentation. Require evidence of
+      // a reflection inside the outline or a distinctly cool stone as well.
+      const reflective=coreCount>0 && corePeak-coreSum/coreCount>=28;
+      const cool=Math.max(-rg,-gb,-rg-gb)>=13;
+      proposals.push({pixels:pixels.slice(),left,top,right,bottom,width,height,features,
+        distinctive:reflective || cool});
+    });
+    return proposals;
+  }
+
+  function confidence(features,model) {
+    const {center,scale,hidden,bias,output,offset}=model;
+    let z=offset;
+    for (let j=0; j<hidden.length; j++) {
+      let a=bias[j];
+      for (let i=0; i<features.length; i++) {
+        const v=(features[i]-center[i])/scale[i];
+        a+=hidden[j][i]*Math.max(-4,Math.min(4,v));
+      }
+      z+=output[j]*Math.tanh(a);
+    }
+    return 1/(1+Math.exp(-z));
+  }
+
+  function classifyStud(view,model) {
+    if (!model) return null;
+    const accepted=darkObjects(view).filter(p=>p.distinctive && confidence(p.features,model)>=model.threshold);
+    // Multiple plausible objects are too ambiguous for automatic removal.
+    return accepted.length===1 ? accepted[0] : null;
+  }
+
+  function inspect(view,model) {
+    const {w,h,unit}=view;
+    const pieces=candidates(view).sort((a,b)=>b.score-a.score);
+    const first=pieces.find(piece=>piece.seed) || classifyStud(view,model);
+    if (!first) return null;
+    const accepted=[first];
+    // Allow a short gap at a clasp. Require independent material and edge
+    // evidence for every additional part of a hanging earring.
+    for (const part of pieces.sort((a,b)=>a.top-b.top)) {
+      if (part===first || part.top<=first.top || part.width>unit*0.20) continue;
+      if (accepted.some(prev=>part.top>=prev.bottom-unit*0.01 &&
+        part.top-prev.bottom<unit*0.021 && part.left<=prev.right && part.right>=prev.left)) {
+        accepted.push(part);
+      }
+    }
+    const cells=new Uint8Array(w*h);
+    for (const part of accepted) for (const p of part.pixels) cells[p]=1;
+    // Extend into blended edge pixels only where the color still changes
+    // toward the outside. A crisp stud on flat skin needs no extra halo.
+    const bits=cells.slice(), rgb=view.data;
+    const directions=[1,-1,w,-w,1+w,1-w,w-1,-w-1];
+    for (let p=w+1; p<cells.length-w-1; p++) {
+      if (!cells[p]) continue;
+      for (const d of directions) {
+        const q=p+d, out=q+d;
+        if (bits[q] || q%w===0 || q%w===w-1 || cells[out] || out<0 || out>=cells.length) continue;
+        if (Math.max(Math.abs(rgb[q*3]-rgb[out*3]),Math.abs(rgb[q*3+1]-rgb[out*3+1]),
+            Math.abs(rgb[q*3+2]-rgb[out*3+2]))>8) bits[q]=1;
+      }
+    }
+    return {view,bits,pin:fastening(first,view)};
+  }
+
+  function run(base,points,faceWidth,model) {
+    if (!base || !base.data || base.data.length!==base.width*base.height*4 ||
+        !Array.isArray(points) || !points.length || points.length>2 ||
+        !Number.isFinite(faceWidth) || faceWidth<72 || faceWidth>Math.max(base.width,base.height)*1.3) return null;
+    const parts=points.map(point=>{
+      if (!point || !(point.x>=0 && point.x<base.width && point.y>=0 && point.y<base.height)) return null;
+      const view=windowAt(base,point,faceWidth);
+      return view.w>=5 && view.h>=5 ? inspect(view,model) : null;
+    });
+    if (!parts.some(Boolean)) return null;
+    let x=base.width,y=base.height,right=0,bottom=0;
+    for (const part of parts) {
+      if (!part) continue;
+      const {bits,view}=part, {step,w}=view;
+      for (let p=0; p<bits.length; p++) {
+        if (!bits[p]) continue;
+        const col=view.x+p%w*step, row=view.y+Math.floor(p/w)*step;
+        x=Math.min(x,col); y=Math.min(y,row);
+        right=Math.max(right,col+step); bottom=Math.max(bottom,row+step);
+      }
+    }
+    const width=right-x,height=bottom-y,data=new Uint8Array(width*height);
+    for (const part of parts) {
+      if (!part) continue;
+      const {bits,view}=part, {step,w}=view;
+      for (let p=0; p<bits.length; p++) {
+        if (!bits[p]) continue;
+        const col=view.x+p%w*step-x, row=view.y+Math.floor(p/w)*step-y;
+        for (let j=0; j<step; j++) {
+          const i=col+(row+j)*width;
+          data.fill(255,i,i+step);
+        }
+      }
+    }
+    return {mask:{x,y,width,height,data},pins:parts.map(part=>part?.pin || null)};
+  }
+
+  let network=root.TryOldModel;
+  const detect=(base,points,faceWidth)=>run(base,points,faceWidth,network);
+  if (typeof module==='object' && module.exports) {
+    // The training tool uses the exact production feature extractor.
+    if (require('node:fs').existsSync(__dirname+'/old-model.js')) network=require('./old-model.js');
+    module.exports={detect, baseline:(base,points,width)=>run(base,points,width,null),
+      training(base,point,width) {
+        const view=windowAt(base,point,width);
+        return {view,objects:darkObjects(view)};
+      }
+    };
+  } else root.TryRemoval=Object.freeze({ detect });
+})(globalThis);

@@ -2,10 +2,13 @@
 
 // Run through the real controls over local HTTP. No private test photos are needed.
 const frame = document.querySelector('iframe');
+if (new URLSearchParams(location.search).has('dist')) frame.src='../dist/index.html';
 const heading = document.querySelector('h1');
 const get = id => frame.contentDocument.getElementById(id);
 const idle = () => get('busy').hidden;
-const ready = () => idle() && !get('export').disabled;
+const phase = () => get('flow').dataset.phase;
+const settled = () => idle() && !['locating','segmenting'].includes(phase());
+const ready = () => settled() && !get('export').disabled;
 
 function check(ok, message) {
   if (!ok) throw new Error(message);
@@ -15,11 +18,12 @@ function check(ok, message) {
 }
 
 async function waitFor(condition, step) {
-  const deadline = performance.now() + 20000;
+  const deadline = performance.now() + 40000;
   while (!condition()) {
     if (performance.now() > deadline) {
       const alert = get('notice');
-      throw new Error('Timed out waiting for ' + step + (alert.hidden ? '' : ' — ' + alert.textContent));
+      throw new Error('Timed out waiting for ' + step + ' (' + phase() + ')' +
+        (alert.hidden ? '' : ' — ' + alert.textContent));
     }
     await new Promise(resolve => setTimeout(resolve, 40));
   }
@@ -32,13 +36,50 @@ function draw(width, height) {
   return canvas.getContext('2d');
 }
 
-async function upload(id, ctx) {
-  const blob = await new Promise(resolve => ctx.canvas.toBlob(resolve, 'image/png'));
+function png(ctx) {
+  return new Promise(resolve => ctx.canvas.toBlob(resolve, 'image/png'));
+}
+
+function sendFile(id, blob) {
   const transfer = new DataTransfer();
   transfer.items.add(new File([blob], id + '.png', {type: 'image/png'}));
   get(id).files = transfer.files;
   get(id).dispatchEvent(new Event('change', {bubbles: true}));
-  await waitFor(idle, id);
+}
+
+async function upload(id, blob, nextProduct = null) {
+  // Queue the second file as soon as photo decoding releases the controls.
+  // A slow detector must not overwrite this choice when it finishes.
+  const handoff = new MutationObserver(() => {
+    if (!idle() || !nextProduct) return;
+    handoff.disconnect();
+    sendFile('productFile', nextProduct);
+    nextProduct = null;
+  });
+  if (nextProduct) handoff.observe(get('busy'), {attributes: true, attributeFilter: ['hidden']});
+  let opened = false;
+  const editor = new MutationObserver(() => { opened = true; });
+  editor.observe(get('productBox'), {attributes: true, attributeFilter: ['open']});
+  try {
+    sendFile(id, blob);
+    await waitFor(() => !nextProduct && settled(), id);
+    if (opened || get('productBox').open) throw new Error('Upload unexpectedly opened the cutout editor');
+  } finally {
+    handoff.disconnect();
+    editor.disconnect();
+  }
+}
+
+function productFixture(white) {
+  const product = draw(120, 200);
+  if (white) {
+    product.fillStyle = 'white';
+    product.fillRect(0, 0, 120, 200);
+  }
+  product.strokeStyle = '#db193f';
+  product.lineWidth = 16;
+  product.strokeRect(28, 28, 64, 144);
+  return png(product);
 }
 
 function adjust(id, value) {
@@ -60,6 +101,46 @@ async function exportPng(width, height) {
   return image;
 }
 
+async function closeResult() {
+  get('resultBox').querySelector('[data-close]').click();
+  await waitFor(() => !get('resultBox').open && idle(), 'return to editor');
+}
+
+async function checkAutomatic(portrait, mirrored, step) {
+  check(phase() === 'ready' && ready() && get('pair').hidden && !get('custom').hidden,
+    step + ' automatically applies a single earring');
+  const {width, height} = portrait.canvas;
+  const image = await exportPng(width, height);
+  const output = draw(width, height);
+  output.drawImage(image, 0, 0);
+  // The known lobe of the bundled sample is near (0.72, 0.45). Look for
+  // actual changed fixture pixels, independently of the app's placement data.
+  const area = [Math.floor(width * (mirrored ? 0.18 : 0.62)), Math.floor(height * 0.35),
+    Math.floor(width * 0.20), Math.floor(height * 0.25)];
+  const before = portrait.getImageData(...area).data;
+  const after = output.getImageData(...area).data;
+  let red = 0;
+  for (let i = 0; i < after.length; i += 4) {
+    if (Math.abs(after[i] - 219) < 20 && Math.abs(after[i+1] - 25) < 20 &&
+        Math.abs(after[i+2] - 63) < 20 && Math.abs(after[i+1] - before[i+1]) > 30) red++;
+  }
+  check(red > 20, step + ' exports the uploaded red earring at the visible ear');
+  await closeResult();
+}
+
+function noWhiteRectangle() {
+  // The striped test portrait and red cutout contain no white. Sample the
+  // middle of the fitted canvas, away from any letterboxing.
+  const canvas = get('portrait');
+  const side = Math.floor(0.7 * Math.min(canvas.width, canvas.height));
+  const pixels = canvas.getContext('2d').getImageData(
+    (canvas.width - side) / 2, (canvas.height - side) / 2, side, side).data;
+  for (let i = 0; i < pixels.length; i += 4) {
+    if (pixels[i] > 245 && pixels[i+1] > 245 && pixels[i+2] > 245 && pixels[i+3] > 245) return false;
+  }
+  return true;
+}
+
 function tap(x, y, w, h) {
   const canvas = get('portrait');
   const rect = canvas.getBoundingClientRect();
@@ -72,6 +153,120 @@ function tap(x, y, w, h) {
       buttons: type === 'pointerdown' ? 1 : 0
     }));
   }
+}
+
+// Start with a real portrait and a known old piece. A small replacement
+// cannot cover the lower pearl. Check that the automatic repair removes it,
+// that the old image can be restored, and that the rest of the face is exact.
+async function replacement(demo) {
+  const {width,height}=demo.canvas;
+  const sheet=new Image();
+  sheet.src='../studio/assets/collection.webp';
+  await sheet.decode();
+  const old=draw(width,height);
+  old.drawImage(demo.canvas,0,0);
+  const f=.46;
+  old.drawImage(sheet,161,6,214,499,896-108*f,559-95*f,214*f,499*f);
+  const complex=new URLSearchParams(location.search).has('ai');
+  const stud=complex ? patternedScene() : draw(320,320);
+  stud.drawImage(sheet,131,628,275,267,complex ? 152:22,complex ? 166:26,275,267);
+  await upload('photoFile',await png(old),await png(stud));
+  if (complex) check(get('addProduct').textContent.includes('AI') && get('autoFit').checked,
+    'A textured stud photo and a portrait wearing a pearl require only the two uploads');
+  check(ready() && get('cleanOld').checked && !get('autoLabel').hidden,
+    'An existing drop is recognized and removed automatically');
+  const result=draw(width,height);
+  result.drawImage(await exportPng(width,height),0,0);
+  await closeResult();
+  const unrepaired=draw(width,height);
+  get('cleanOld').click();
+  unrepaired.drawImage(await exportPng(width,height),0,0);
+  await closeResult();
+  // Leave a small comparison on the development test page for visual QA.
+  const figures=document.createElement('div');
+  figures.style.cssText='display:flex;gap:12px;flex-wrap:wrap;margin:1rem 0';
+  for (const [title,source] of [['Original drop',old],['Replacement',result],['Repair disabled',unrepaired],['Bare ear reference',demo]]) {
+    const card=document.createElement('div');
+    const crop=draw(215,350);
+    crop.drawImage(source.canvas,785,446,215,350,0,0,215,350);
+    crop.canvas.style.display='block';
+    card.append(title,crop.canvas);
+    figures.append(card);
+  }
+  heading.after(figures);
+  const base=old.getImageData(0,0,width,height).data;
+  const on=result.getImageData(0,0,width,height).data;
+  const off=unrepaired.getImageData(0,0,width,height).data;
+  const reference=demo.getImageData(0,0,width,height).data;
+  let originalError=0, repairedError=0;
+  for (let y=0,i=0;y<height;y++) {
+    for (let x=0;x<width;x++,i+=4) {
+      if (x<817 || x>980 || y<476 || y>769) {
+        for (let c=i;c<i+3;c++) if (base[c]!==on[c]) throw Error('Repair escaped test area');
+      }
+      if (x<854 || x>940 || y<646 || y>733) continue;
+      for (let c=i;c<i+3;c++) {
+        if (base[c]!==off[c]) throw Error('Turning off the repair must restore the pearl');
+        originalError+=Math.abs(base[c]-reference[c]);
+        repairedError+=Math.abs(on[c]-reference[c]);
+      }
+    }
+  }
+  const reduction=Math.round(100*(1-repairedError/originalError));
+  check(reduction>35, 'Automatic removal reduces old pearl error by '+reduction+'%');
+  check(true,'Untouched face pixels match exactly and disabling repair restores the old drop');
+  get('undo').click();
+  check(get('cleanOld').checked,'Undo restores the automatic repair');
+  get('reviewOld').click();
+  check(get('showBrush').checked,'Automatic repair is reviewable with the manual brush');
+  get('done').click();
+}
+
+function patternedScene() {
+  const scene=draw(580,600);
+  const bg=scene.createLinearGradient(0,0,580,600);
+  bg.addColorStop(0,'#263544');
+  bg.addColorStop(.38,'#726782');
+  bg.addColorStop(.65,'#3c6a78');
+  bg.addColorStop(1,'#193947');
+  scene.fillStyle=bg;
+  scene.fillRect(0,0,580,600);
+  for (let x=-500;x<620;x+=40) {
+    scene.strokeStyle='rgba(225,202,219,0.19)';
+    scene.lineWidth=10;
+    scene.beginPath();
+    scene.moveTo(x,0); scene.lineTo(x+450,600);
+    scene.stroke();
+  }
+  return scene;
+}
+
+async function testSegmentation() {
+  const collection=new Image();
+  collection.src='../studio/assets/collection.webp';
+  await collection.decode();
+  const scene=patternedScene();
+  scene.drawImage(collection,161,6,214,499,183,50,214,499);
+  await upload('productFile', await png(scene));
+  check(phase()==='ready' && get('addProduct').textContent.includes('AI'),
+    'The local segmentation model isolates a pendant on a striped multicolor background');
+  const thumbnail=get('custom').querySelector('canvas');
+  check(thumbnail.height>410 && thumbnail.width>120 && thumbnail.width<280,
+    'The AI cutout is cropped around the product');
+  const examples=document.createElement('div');
+  examples.style.cssText='display:flex;gap:16px;align-items:center';
+  const source=draw(290,300), masked=draw(290,300);
+  source.drawImage(scene.canvas,0,0,290,300);
+  masked.fillStyle='#f4efea';
+  masked.fillRect(0,0,290,300);
+  const ratio=250/thumbnail.height;
+  masked.drawImage(thumbnail,145-thumbnail.width*ratio/2,25,thumbnail.width*ratio,250);
+  examples.append(source.canvas,masked.canvas);
+  heading.after(examples);
+  get('custom').querySelector('button.plain').click();
+  check(get('productBox').open && get('removeBG').checked,'The model result can be manually refined');
+  get('useProduct').click();
+  await waitFor(ready,'accept AI cutout');
 }
 
 async function run() {
@@ -91,27 +286,76 @@ async function run() {
   await exportPng(sample.naturalWidth, sample.naturalHeight);
   get('diffButton').click();
   check(!get('difference').hidden, 'The change map opens');
-  get('resultBox').querySelector('[data-close]').click();
-  await waitFor(() => !get('resultBox').open, 'return to editor');
+  await closeResult();
 
   const demo = draw(sample.naturalWidth, sample.naturalHeight);
   demo.drawImage(sample, 0, 0);
-  await upload('photoFile', demo);
-  check(!get('locate').hidden, 'Assisted placement is available on upload');
-  get('locate').click();
-  await waitFor(idle,'placement model');
-  check(ready() && get('pair').hidden, 'The local model suggests a single ear on the profile');
+  const [portrait, white, transparent] = await Promise.all([
+    png(demo), productFixture(true), productFixture(false)
+  ]);
+  await upload('photoFile', portrait, white);
+  await checkAutomatic(demo, false, 'Portrait then white-background product');
+  check(!get('cleanOld').checked, 'No repair is applied to the bare sample ear');
+  // Use the manual fallback before face detection resolves. Its placement
+  // must remain stable if the detector completes after the manual choice.
+  sendFile('photoFile', portrait);
+  await new Promise(resolve=>{
+    const watcher=new MutationObserver(()=>{
+      if (idle()) { watcher.disconnect(); resolve(); }
+    });
+    watcher.observe(get('busy'),{attributes:true,attributeFilter:['hidden']});
+  });
+  tap(320,440,demo.canvas.width,demo.canvas.height);
+  await waitFor(ready,'early manual placement');
+  const manual=await exportPng(demo.canvas.width,demo.canvas.height);
+  const manualCrop=draw(130,200);
+  manualCrop.drawImage(manual,255,425,130,200,0,0,130,200);
+  const manualPixels=manualCrop.getImageData(0,0,130,200).data;
+  let manualRed=0;
+  for (let i=0;i<manualPixels.length;i+=4) {
+    if (manualPixels[i]>195 && manualPixels[i+1]<50 && manualPixels[i+2]<90) manualRed++;
+  }
+  check(manualRed>100,'A late model result cannot displace a manual choice');
+  await closeResult();
+
+  const mirrored = draw(sample.naturalWidth, sample.naturalHeight);
+  mirrored.translate(sample.naturalWidth, 0);
+  mirrored.scale(-1, 1);
+  mirrored.drawImage(sample, 0, 0);
+  await upload('photoFile', await png(mirrored));
+  await checkAutomatic(mirrored, true, 'Replacing only the portrait');
+
+  // Start product-first from a fresh page with no previously uploaded photos.
+  const loaded = new Promise(resolve => frame.addEventListener('load', resolve, {once: true}));
+  frame.contentWindow.location.reload();
+  await loaded;
+  await waitFor(() => ready() && phase() === 'demo', 'fresh sample');
+  await upload('productFile', transparent);
+  check(!get('custom').hidden && phase() !== 'ready', 'A transparent earring can be chosen first');
+  await upload('photoFile', portrait);
+  await checkAutomatic(demo, false, 'Transparent product then portrait');
+  check(get('autoFit').checked,'Lighting and pose adaptation start enabled');
+  const fit=['light','warmth','angle','perspective'].map(id=>get(id).valueAsNumber);
+  get('autoFit').click();
+  check(['light','warmth','angle','perspective'].every((id,i)=>get(id).valueAsNumber===[100,0,0,100][i]),
+    'Disabling scene matching resets photometric and perspective adjustments');
+  get('autoFit').click();
+  check(['light','warmth','angle','perspective'].every((id,i)=>get(id).valueAsNumber===fit[i]),
+    'Re-enabling scene matching restores the same appearance');
+  if (new URLSearchParams(location.search).has('ai')) await testSegmentation();
+
   get('focus').click();
   check(get('fit').textContent !== '100%', 'Zoom in on the selected ear');
   get('focus').click();
   get('addSide').click();
   tap(350, 550, sample.naturalWidth, sample.naturalHeight);
   check(!get('pair').hidden, 'A second piece is placed');
-  get('linked').click();
+  if (!get('linked').checked) get('linked').click();
   adjust('warmth', 23);
   get('first').click();
   check(get('warmth').valueAsNumber === 23, 'Both earrings share linked tone adjustments');
   get('remove').click();
+  const savedAngle = get('angle').valueAsNumber;
   get('looks').click();
   get('keepLook').click();
   get('looksBox').close();
@@ -119,27 +363,43 @@ async function run() {
   adjust('angle', -21);
   get('looks').click();
   get('lookList').querySelector('button').click();
-  check(get('angle').valueAsNumber === 0, 'Comparison restores a saved look');
+  check(get('angle').valueAsNumber === savedAngle, 'Comparison restores a saved look');
+
+  await replacement(demo);
 
   const w = 480, h = 400, x = 144, y = 152;
   const photo = draw(w, h);
   photo.fillStyle = '#2d5268';
   photo.fillRect(0, 0, w, h);
+  await upload('photoFile', await png(photo));
+  check(phase() === 'manual' && get('export').disabled, 'A uniform photo has no automatic placement');
+  tap(x, y, w, h);
+  await waitFor(ready, 'manual placement');
+  check(phase() === 'ready', 'One tap resolves a missed ear detection');
+
   photo.fillStyle = '#9ba7ad';
   for (let i = 0; i < w; i += 13) photo.fillRect(i, 0, 5, h);
   const base = new Uint32Array(photo.getImageData(0, 0, w, h).data.buffer);
-  await upload('photoFile', photo);
-
+  await upload('photoFile', await png(photo));
   tap(x, y, w, h);
   await waitFor(ready, 'portrait tap');
-  const product = draw(120, 200);
-  product.fillStyle = 'white';
-  product.fillRect(0, 0, 120, 200);
-  product.strokeStyle = '#db193f';
-  product.lineWidth = 16;
-  product.strokeRect(28, 28, 64, 144);
-  await upload('productFile', product);
-  await waitFor(() => get('productBox').open && !get('useProduct').disabled, 'cutout');
+
+  const blank = draw(120, 200);
+  blank.fillStyle = 'white';
+  blank.fillRect(0, 0, 120, 200);
+  await upload('productFile', await png(blank));
+  check(phase() === 'cutout' && !get('manualCutout').hidden && get('export').disabled &&
+    noWhiteRectangle(), 'An empty product cannot paste a rectangle or export the previous design');
+  get('manualCutout').click();
+  await waitFor(() => get('productBox').open, 'manual cutout');
+  get('productBox').querySelector('[data-close]').click();
+  await waitFor(() => !get('productBox').open && idle(), 'cancel manual cutout');
+  check(get('export').disabled, 'Cancelling a failed cutout keeps export blocked');
+  await upload('productFile', white);
+  check(phase() === 'ready' && ready() && get('manualCutout').hidden,
+    'A valid replacement restores automatic try-on without the cutout dialog');
+  get('custom').querySelector('button.plain').click();
+  await waitFor(() => get('productBox').open && !get('useProduct').disabled, 'optional cutout editor');
   check(get('removeBG').checked, 'A solid white product background is detected');
   get('cutLength').value = '30';
   get('useProduct').click();

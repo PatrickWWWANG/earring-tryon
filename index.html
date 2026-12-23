@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#faf9f6">
   <meta name="referrer" content="no-referrer">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' data: blob:; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' data: blob:; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
   <title>耳语 · 耳饰试戴</title>
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="studio/style.css">
@@ -18,6 +18,10 @@
   <script defer src="studio/product.js"></script>
   <script defer src="studio/box.js"></script>
   <script defer src="studio/placement.js"></script>
+  <script defer src="studio/fit.js"></script>
+  <script defer src="studio/old-model.js"></script>
+  <script defer src="studio/removal.js"></script>
+  <script defer src="studio/segment.js"></script>
   <script defer src="studio/audit.js"></script>
   <script defer src="studio/export.js"></script>
   <script defer src="studio/app.js"></script>
@@ -39,7 +43,7 @@
           <button id="undo" class="icon" title="撤销" aria-label="撤销" disabled><i data-icon="undo"></i></button>
           <button id="redo" class="icon" title="重做" aria-label="重做" disabled><i data-icon="redo"></i></button>
         </div>
-        <button class="primary" id="export" disabled><i data-icon="download"></i><span>导出<span class="wide"> PNG</span></span></button>
+        <button class="primary" id="export" disabled><i data-icon="download"></i><span>保存<span class="wide">图片</span></span></button>
       </div>
     </div>
   </header>
@@ -48,7 +52,7 @@
       <div id="stage" class="stage">
         <canvas id="portrait" aria-label="人像预览。点耳垂放置耳饰，拖动或用方向键微调。" tabindex="0"></canvas>
         <div class="photo-actions">
-          <button class="glass" id="uploadPhoto"><i data-icon="photo"></i><span>上传人像</span></button>
+          <span id="demoLabel" class="glass">示例人像</span>
           <button class="glass" id="compare" aria-pressed="false"><i data-icon="compare"></i><span>原图</span></button>
         </div>
         <div class="corner">
@@ -60,30 +64,52 @@
           </div>
           <button class="glass" id="retouch" aria-pressed="false"><i data-icon="brush"></i><span>精修</span></button>
         </div>
-        <button id="locate" class="glass" hidden><i data-icon="target"></i>智能定位</button>
+        <button id="locate" class="glass" hidden><i data-icon="target"></i>重新定位</button>
         <button class="glass" id="stopMeasure" hidden>取消标记</button>
         <div class="hint" role="status" id="hint" hidden></div>
         <div id="busy" role="status"><div class="spin"></div><span>正在准备试戴…</span></div>
       </div>
       <div class="under">
-        <span id="guide"><i data-icon="move"></i><span>点击耳垂放置，拖动耳饰微调</span></span>
+        <span id="guide"><i data-icon="move"></i><span>选好两张照片，自动生成试戴效果</span></span>
         <span><i data-icon="lock"></i>照片仅在本机处理</span>
       </div>
     </section>
     <aside aria-label="编辑工具">
-      <nav class="mobile-tabs" aria-label="编辑选项">
-        <button data-tab="styles" aria-pressed="true">耳饰</button>
-        <button data-tab="adjust">调整</button>
-        <button data-tab="retouch">精修</button>
+      <nav class="tabs" aria-label="编辑选项">
+        <button data-tab="styles" aria-pressed="true">自动试戴</button>
+        <button data-tab="adjust">手动调整</button>
+        <button data-tab="retouch">局部精修</button>
       </nav>
       <div class="panel" data-panel="styles" id="panel">
         <section id="styles">
-          <div class="line">
-            <h2>耳饰</h2>
-            <button id="closet" class="plain"><i data-icon="layers"></i>首饰盒</button>
-            <button id="addProduct" class="outline"><i data-icon="upload"></i>上传耳饰</button>
+          <div id="flow" data-phase="demo">
+            <div class="picks">
+              <button id="uploadPhoto" aria-label="上传人像">
+                <span class="pick-icon"><i data-icon="photo"></i></span>
+                <strong>上传人像</strong><small>露出耳垂的照片</small>
+                <i data-icon="check"></i>
+              </button>
+              <button id="addProduct" aria-label="上传耳饰">
+                <span class="pick-icon"><i data-icon="pair"></i></span>
+                <strong>上传耳饰</strong><small>支持复杂背景</small>
+                <i data-icon="check"></i>
+              </button>
+            </div>
+            <div class="flow-line">
+              <p id="progress" role="status" aria-live="polite">选好两张照片，自动抠图、定位并去除旧耳饰</p>
+              <button class="plain" id="manualCutout" hidden>手动抠图</button>
+            </div>
+          </div>
+          <div class="line old-status" id="oldStatus" hidden>
+            <label class="check" id="autoLabel"><input type="checkbox" id="cleanOld">自动去除旧耳饰</label>
+            <span id="noOld" hidden>未识别到旧耳饰</span>
+            <button class="plain" id="reviewOld">查看修补</button>
           </div>
           <div id="custom" hidden></div>
+          <div class="line collection-title">
+            <h2>试试其他款式</h2>
+            <button id="closet" class="plain"><i data-icon="layers"></i>首饰盒</button>
+          </div>
           <div class="gallery" id="gallery" aria-label="耳饰款式"></div>
         </section>
         <section id="adjust">
@@ -97,6 +123,7 @@
             <button id="remove" class="plain"><i data-icon="delete"></i>移除</button>
           </div>
           <label class="check" id="linkedWrap" hidden><input type="checkbox" id="linked"> 联动两侧的款式、大小、角度和光色</label>
+          <label class="check match-row"><input type="checkbox" id="autoFit" checked>自动匹配光线和佩戴角度</label>
           <div class="controls">
             <label for="size">大小</label>
             <input type="range" id="size" min="5" max="300" step="1" value="100">
@@ -110,6 +137,9 @@
             <label for="warmth">冷暖</label>
             <input type="range" id="warmth" min="-50" max="50" value="0">
             <output for="warmth">0</output>
+            <label for="perspective">宽度</label>
+            <input type="range" id="perspective" min="60" max="120" value="100">
+            <output for="perspective">100%</output>
           </div>
           <div class="tools">
             <button id="shrink" title="在当前大小基础上缩小三分之一"><i data-icon="scale"></i>缩小⅓</button>
@@ -135,6 +165,7 @@
             <button data-brush="zone"><i data-icon="target"></i><span>允许区</span></button>
           </div>
 
+          <button id="scanOld" class="outline" hidden><i data-icon="target"></i>按当前耳洞重新识别旧饰</button>
           <p class="copy" id="brushHelp"></p>
           <div class="switch">
             <button id="paint"><i data-icon="brush"></i>涂抹</button>
@@ -156,11 +187,11 @@
   <dialog id="guideBox" aria-labelledby="guideTitle">
     <div class="line"><h2 id="guideTitle">如何试戴耳饰</h2><button data-close class="icon" aria-label="关闭"><i data-icon="close"></i></button></div>
     <ol>
-      <li><b>上传人像。</b>选一张露出耳垂的清晰照片，点耳洞放置耳饰，也可以试试智能定位。双指缩放，放大后用手形工具移动照片。</li>
-      <li><b>选耳饰。</b>试试下方款式，或上传商品图，透明图和纯色背景效果更好。选一只耳饰，标出耳针，抠好后可存进本机首饰盒。</li>
-      <li><b>调整佩戴效果。</b>拖动耳饰微调位置。点「加一只」后再点另一侧耳垂。默认大小为估算值，可用同一平面的参照物校准。</li>
-      <li><b>精修局部。</b>用「去旧饰」涂抹原来的耳环，用「遮挡」让耳饰藏到发丝后。需要严格保护的部位可用「保护区」标出。按住「原图」对照。</li>
-      <li><b>查看和保存。</b>导出前会逐像素检查原尺寸 PNG，只有新耳饰可见部分和你涂画的旧饰修补区允许变化。基准是浏览器解码后、不透明的标准色彩空间人像。</li>
+      <li><b>选两张照片。</b>选择一张露出耳垂的人像和一张耳饰照片，先选哪张都可以。商品图背景复杂时会自动启用 AI 抠图。尽量选耳饰突出、无遮挡的照片，也可以直接试戴示例款。</li>
+      <li><b>自动试戴。</b>系统会在本机定位耳垂、修补识别到的旧饰，并为新耳饰匹配光线和角度。首次使用 AI 抠图需要加载约 20 MB 的文件，照片不会上传。满意后点「保存」。按住「原图」可对比。</li>
+      <li><b>按需微调。</b>位置不准时点一下耳洞或拖动耳饰。用「编辑抠图」切换左右款、修边或重新标记耳针。到「手动调整」可关闭光线和角度匹配、加戴另一只或校准尺寸。</li>
+      <li><b>精修局部。</b>识别到原有耳饰后会自动修补，可随时关闭。若有遗漏，到「局部精修」中用「去旧饰」补涂，用「遮挡」让耳饰藏到发丝后。需要严格保护的部位可用「保护区」标出。</li>
+      <li><b>逐像素校验。</b>保存前会检查原尺寸 PNG，只有新耳饰可见部分和已启用的旧饰修补区允许变化。基准是浏览器解码后、不透明的标准色彩空间人像。</li>
     </ol>
     <div class="line"><button class="plain" id="demo">恢复示例人像</button><button class="primary" data-close>知道了</button></div>
   </dialog>
@@ -174,6 +205,10 @@
         <button class="icon" id="cutPan" aria-label="移动耳饰图"><i data-icon="hand"></i></button>
       </div>
       <button class="glass icon" id="backdrop" title="切换深浅背景" aria-label="切换深浅背景"><i data-icon="contrast"></i></button>
+    </div>
+    <div class="line segment-row">
+      <button class="outline" id="aiCut"><i data-icon="target"></i>AI 抠图</button>
+      <span id="aiHint" role="status">适合有纹理或多色背景的商品图</span>
     </div>
     <div class="switch" id="halves" hidden><button data-half="left">左侧</button><button data-half="right">右侧</button><button data-half="all">整张</button></div>
     <div class="cut-tools">
@@ -193,7 +228,7 @@
     <label class="line number" for="cutLength">耳针到末端（毫米）<input type="number" id="cutLength" inputmode="decimal" step="any" min="0.1" max="500" placeholder="选填"></label>
     <div class="line">
       <div class="row"><button class="icon" id="cutUndo" title="撤销" aria-label="撤销抠图操作"><i data-icon="undo"></i></button><button class="plain" id="cutReset">重置</button></div>
-      <button class="primary" id="useProduct"><i data-icon="check"></i>开始试戴</button>
+      <button class="primary" id="useProduct"><i data-icon="check"></i>应用耳饰</button>
     </div>
   </dialog>
   <dialog id="closetBox" aria-labelledby="closetTitle">

@@ -255,7 +255,7 @@
       progress.textContent = '正在校验像素…';
       await preparePhoto(png);
       const changed = await audit(base, result.allowed, expected, result.masks.footprints);
-      const area = result.repairedPixels ? '耳饰和修补笔迹' : '耳饰';
+      const area = result.repairedPixels ? '耳饰和修补区' : '耳饰';
       report = '校验通过 · ' + area + '以外有 0 个像素发生变化';
       legend = '金色标记了 ' + changed.toLocaleString('zh-CN') + ' 个实际变化的像素';
       document.getElementById('resolution').textContent = base.width + ' × ' + base.height + ' 像素';
@@ -264,7 +264,7 @@
       download.href = objectURL;
       bundle = { base, masks: result.masks, expected };
       note.textContent = (zoneMask ? '已检查手动指定的允许区域。' :
-        '允许区域按耳饰和修补笔迹的外框自动生成，未经手动确认。') +
+        '允许区域按耳饰和修补区的外框自动生成，未经手动确认。') +
         (protectMask ? '已避开保护区。' : '') + '校验包内含人像，仅在本机生成。';
       showChanges(false);
       box.showModal();

@@ -255,3 +255,59 @@ test('repair favors donors along a sharp color boundary', () => {
   assert.ok(pixel(result, 5, 6)[0] < 4);
   assert.deepEqual(pixel(result, 6, 6), [245, 226, 204, 255]);
 });
+
+test('large sparse repairs preserve gradients and unpainted gaps', () => {
+  const base = raster(80, 70);
+  for (let y=0;y<70;y++) for (let x=0;x<80;x++) {
+    base.data.set([x*2,y*3,x+y,255],4*(y*80+x));
+  }
+  const original = base.data.slice();
+  const mask = stroke(0,0,80,70);
+  mask.data.fill(0);
+  for (let y=10;y<60;y++) for (let x=9;x<71;x++) {
+    if (x>34 && x<47) continue;
+    mask.data[y*80+x]=255;
+    base.data.set(red,4*(y*80+x));
+  }
+  const result = render(base,[],mask);
+  assert.deepEqual(result.data,original);
+  assert.equal(verify(base,result,result.allowed).changedOutside,0);
+});
+
+test('foreshortening works about the mounting point with rotation and mirror', () => {
+  const base = raster(48,48,black);
+  const image = raster(8,4,gold);
+  for (const angle of [0,90]) for (const mirror of [true,false]) {
+    const props = {x:24,y:24,scale:4,widthScale:.75,mirror,angle,anchorX:2,anchorY:2};
+    const result = render(base,[layer(image,props)]);
+    const box = result.masks.boxes[0];
+    const start=mirror ? 6:18;
+    assert.deepEqual(box, angle===0
+      ? {left:start,right:start+23,top:16,bottom:31}
+      : {left:16,right:31,top:start,bottom:start+23});
+    assert.deepEqual(pixel(result,24,24), gold);
+    assert.equal(verify(base,result,result.allowed).changedOutside,0);
+  }
+  assert.throws(()=>render(base,[layer(image,{widthScale:0})]), /参数/);
+});
+
+test('large repairs borrow subtle texture without copying the old object or touching the rest', () => {
+  const image = raster(112,64,[192,151,127,255]);
+  const area = stroke(40,16,32,32);
+  for (let y=16;y<48;y++) for (let x=4;x<36;x++) {
+    const d=(x%4<2 ? 3:-3);
+    image.data.set([192+d,151+d,127+d,255],4*(y*112+x));
+  }
+  for (let y=16;y<48;y++) for (let x=40;x<72;x++) {
+    image.data.set(gold,4*(y*112+x));
+  }
+  const output=render(image,[],area);
+  const values=new Set();
+  for (let y=20;y<44;y++) for (let x=44;x<68;x++) {
+    const [r,g,b]=pixel(output,x,y);
+    assert.ok(Math.abs(g-151)<=4 && r-g===41 && g-b===24);
+    values.add(g);
+  }
+  assert.ok(values.size>1);
+  assert.equal(verify(image,output,output.allowed).changedOutside,0);
+});

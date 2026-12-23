@@ -51,17 +51,37 @@
       boxes:[pair(164, 88 * 32, 32), pair(167, 96 * 96, 96)] };
   }
 
-  function load() {
-    if (!pending) {
-      pending = fetch(modelPath, { mode:'same-origin',
+  async function requestModel(retry) {
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    // Cover response bodies as well as connection setup. Some webviews
+    // ignore AbortSignal, so never rely on abort alone to settle the request.
+    let timer;
+    const deadline = new Promise((_, reject) => {
+      timer = setTimeout(() => {
+        reject(Error('定位模型加载超时。'));
+        controller?.abort();
+      }, 3200);
+    });
+    try {
+      const download = fetch(modelPath, { mode:'same-origin', signal:controller?.signal,
+        cache:retry ? 'reload' : 'default',
         integrity:'sha256-tFePNZQL9aGmVSFKHM5cqxPrpzwSl8144aBMI4CwFS8=' })
         .then(response => {
           if (!response.ok) throw Error('无法加载定位模型。');
           return response.arrayBuffer();
-        }).then(weights).catch(() => {
-          pending = null;
-          throw Error('无法加载定位模型，请点耳垂手动放置。');
         });
+      return weights(await Promise.race([download, deadline]));
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  function load() {
+    if (!pending) {
+      pending = requestModel(false).catch(() => requestModel(true)).catch(() => {
+        pending = null;
+        throw Error('无法加载定位模型，请点耳垂手动放置。');
+      });
     }
     return pending;
   }
@@ -138,7 +158,7 @@
     return out;
   }
 
-  function detect(model, rgba) {
+  function* detect(model, rgba) {
     const rgb = new Float32Array(size * size * 3);
     for (let i = 0, j = 0; i < rgba.length; i += 4) {
       for (let c = 0; c < 3; c++) rgb[j++] = rgba[i + c] / 127.5 - 1;
@@ -146,6 +166,7 @@
     let side = 64, map = first(rgb, model.start);
     const faces = [];
     for (let b = 0; b < model.blocks.length; b++) {
+      yield;
       const block = model.blocks[b];
       map = residual(map, side, block);
       side /= block.stride;
@@ -212,7 +233,7 @@
   function lobes(face, image) {
     if (!face) return [];
     const { width:w, points:p } = face;
-    const [left, right, , mouth] = p;
+    const [left, right, nose, mouth] = p;
     const eyeDistance = Math.hypot(right.x - left.x, right.y - left.y);
     if (eyeDistance < 0.11 * w || eyeDistance > 0.65 * w) return [];
     const ux = (right.x - left.x) / eyeDistance, uy = (right.y - left.y) / eyeDistance;
@@ -224,6 +245,15 @@
     });
     const gaps = [0, 1].map(i => (i ? 1 : -1) *
       ((p[4 + i].x - p[i].x) * ux + (p[4 + i].y - p[i].y) * uy) / w);
+    // Project onto the eye line to separate head tilt from a sideways turn.
+    // A nose pointing image-right shortens the right eye-to-ear gap. Combine
+    // these two cues as a bounded turn indicator, not a metric 3D angle.
+    const roll = Math.atan2(uy, ux) * 180 / Math.PI;
+    const noseOffset = (nose.x - (left.x + right.x) / 2) * ux +
+      (nose.y - (left.y + right.y) / 2) * uy;
+    const signed = value => Math.min(1, Math.max(-1, value));
+    const yaw = 0.7 * signed((gaps[0] - gaps[1]) / Math.max(0.36, gaps[0] + gaps[1])) +
+      0.3 * signed(noseOffset / (0.15 * w));
     const candidates = [];
     for (const i of [0, 1]) {
       // On a turned head the far tragion can be predicted inside the face.
@@ -251,16 +281,19 @@
       }
       if (best && best.quality > 0.14) {
         best.quality += Math.min(gaps[i], 0.5) * 0.45;
-        candidates.push(best);
+        candidates.push({ ...best, side:sign });
       }
     }
-    return candidates.sort((a,b) => b.quality - a.quality).map(({x, y}) => ({x, y}));
+    // Positions are normalized, but width is in preview pixels. Undo both
+    // letterboxing and the tighter crop's scale before returning it.
+    return candidates.sort((a,b) => b.quality - a.quality)
+      .map(({x, y, side}) => ({x, y, faceWidth:w / image.s, roll, yaw, side}));
   }
 
   // A second pass in the opposite orientation reduces directional bias. Only
   // average predictions that agree on the same side of the same face.
-  function estimate(model, image) {
-    const face = detect(model, image.data);
+  function* passes(model, image) {
+    const face = yield* detect(model, image.data);
     const points = lobes(face, image);
     if (!points.length) return [];
     const flipped = new Uint8ClampedArray(image.data.length);
@@ -269,17 +302,32 @@
     for (let row = 0; row < src.length; row += size) {
       for (let x = 0; x < size; x++) dst[row + x] = src[row + size - x - 1];
     }
-    const reverse = lobes(detect(model, flipped), { ...image, data:flipped });
+    yield;
+    const reverseFace = yield* detect(model, flipped);
+    const reverse = lobes(reverseFace, { ...image, data:flipped });
+    let {faceWidth, roll, yaw} = points[0];
     for (const point of points) {
-      const match = reverse.find(p => Math.hypot(
+      const match = reverse.find(p => p.side === -point.side && Math.hypot(
         (1 - p.x - point.x) * image.width, (p.y - point.y) * image.height
       ) * image.s < face.width * 0.14);
       if (match) {
         point.x = (point.x + 1 - match.x) / 2;
         point.y = (point.y + match.y) / 2;
+        faceWidth = (points[0].faceWidth + match.faceWidth) / 2;
+        roll = (points[0].roll - match.roll) / 2;
+        yaw = (points[0].yaw - match.yaw) / 2;
       }
     }
+    for (const point of points) Object.assign(point, {faceWidth, roll, yaw});
     return points;
+  }
+
+  // The Node test API can consume both passes synchronously.
+  function estimate(model, image) {
+    const work = passes(model, image);
+    let step;
+    do { step = work.next(); } while (!step.done);
+    return step.value;
   }
 
   async function suggest(canvas) {
@@ -290,8 +338,16 @@
     for (const scale of [1, 0.58]) {
       await new Promise(resolve => setTimeout(resolve, 0));
       const image = frame(canvas, scale);
-      const points = estimate(model, image);
-      if (points.length) return points;
+      // Keep taps and scrolling responsive during CPU inference on phones.
+      const work = passes(model, image);
+      let start = Date.now(), step;
+      while (!(step = work.next()).done) {
+        if (Date.now() - start >= 12) {
+          await new Promise(resolve => setTimeout(resolve, 0));
+          start = Date.now();
+        }
+      }
+      if (step.value.length) return step.value;
     }
     return [];
   }

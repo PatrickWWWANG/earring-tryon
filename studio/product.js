@@ -36,8 +36,8 @@
 
   // Edits live in source coordinates. Changing halves or zoom does not
   // resample the product. Undo stores vector strokes and compact selections.
-  function region() {
-    const { crop, split, half } = session.state;
+  function region(state = session.state) {
+    const { crop, split, half } = state;
     if (!split || half === 'all') return crop;
     if (half === 'left') return { ...crop, width: split - crop.x };
     return { ...crop, x: split, width: crop.x + crop.width - split };
@@ -56,12 +56,64 @@
     return { width, height, data };
   }
 
-  function anchor() {
-    const { state, analysis } = session;
-    const r = region();
+  function anchor(state = session.state, analysis = session.analysis) {
+    const r = region(state);
     return state.anchor
       ? { x: state.anchor.x - r.x, y: state.anchor.y - r.y }
       : { x: analysis.anchorX, y: analysis.anchorY };
+  }
+
+  function initialState(cut) {
+    return {
+      remove: cut.removed, strength: 32, sample: null,
+      crop: { x: 0, y: 0, width: cut.width, height: cut.height }, split: cut.splitX,
+      half: cut.splitX ? 'left' : 'all', anchor: null,
+      strokes: cut.excluded ? [{ selection: cut.excluded, restore: false }] : []
+    };
+  }
+
+  // Keep automatic and manually edited cutouts in the same coordinate system.
+  // The preview is tightly cropped. The editable state refers to the source.
+  function productFrom(work, state, analysis, lengthMm = null) {
+    const { bounds } = analysis;
+    if (!bounds) return null;
+    const r = region(state);
+    const a = anchor(state, analysis);
+    const anchorX = a.x - bounds.x, anchorY = a.y - bounds.y;
+    const i = ((r.y + Math.floor(a.y)) * work.width + r.x + Math.floor(a.x)) * 4;
+    if (anchorX < 0 || anchorY < 0 || anchorX >= bounds.width || anchorY >= bounds.height ||
+        !work.data[i + 3]) return null;
+    const image = slice(work, { ...bounds, x: r.x + bounds.x, y: r.y + bounds.y });
+    return { image, anchorX, anchorY, lengthMm, editState: { ...state, lengthMm } };
+  }
+
+  function alphaFrom(cut) {
+    const alpha=new Uint8ClampedArray(cut.width*cut.height);
+    for (let i=0;i<alpha.length;i++) alpha[i]=cut.data[4*i+3];
+    return alpha;
+  }
+
+  function automatic(source, matte=null) {
+    if (matte && (matte.width!==source.width || matte.height!==source.height)) return null;
+    const cut = TryCutout.isolate(matte || source);
+    if (!cut) return null;
+    const state = initialState(cut);
+    if (matte) {
+      state.aiMask=alphaFrom(matte);
+      state.remove=true;
+    }
+    function piece(settings) {
+      const analysis = settings.split ? TryCutout.analyze(slice(cut, region(settings))) : cut;
+      if (analysis.splitX) return null;
+      return productFrom(cut, settings, analysis);
+    }
+    const left = piece(state);
+    if (!left) return null;
+    if (!state.split) return { left, right: null };
+    const right = piece({ ...state, half: 'right' });
+    if (!right || Math.min(left.image.height, right.image.height) <
+        0.4 * Math.max(left.image.height, right.image.height)) return null;
+    return { left, right };
   }
 
   function remember() {
@@ -124,14 +176,28 @@
   // RGBA values, including any original alpha, without touching the source.
   function rebuild(fit = false, detectPair = false, initial = null) {
     const s = session;
-    const { remove, strength, sample, strokes } = s.state;
+    const { remove, strength, sample, strokes, aiMask } = s.state;
     // Reusing the last base matte keeps local selection tuning independent of
     // the cost of removing the background from the entire product.
     const reuse = s.matte && strength === s.matte.strength && sample === s.matte.sample;
-    const pixels = remove ? initial || (reuse ? s.matte.pixels
+    const useAI = aiMask && remove && !sample;
+    const pixels = remove && !useAI ? initial || (reuse ? s.matte.pixels
       : TryCutout.extract(s.source, { mode: 'remove', strength, sample })) : s.source;
-    s.matte = remove ? { strength, sample, pixels } : null;
+    s.matte = remove && !useAI ? { strength, sample, pixels } : null;
     s.work.data.set(pixels.data);
+    if (useAI) {
+      // Keep original colors and full-size source pixels for Restore. Tuning
+      // only remaps the uncertain edge of the stored model prediction.
+      const exponent = 2 ** ((strength-32)/35);
+      for (let p=0,i=3;p<aiMask.length;p++,i+=4) {
+        const alpha=aiMask[p];
+        if (alpha===255) continue;
+        s.work.data[i]=Math.min(s.source.data[i],alpha && strength!==32
+          ? 255*(alpha/255)**exponent : alpha);
+      }
+    }
+    if (!s.pendingAI) byId('aiHint').textContent=useAI
+      ? '已应用 AI 抠图，可继续修边':'适合有纹理或多色背景的商品图';
     for (const stroke of strokes) {
       if (stroke.selection) {
         TryCutout.applyRegion(s.source, s.work, stroke.selection, stroke.restore);
@@ -446,6 +512,39 @@
       view.draw();
     }
   };
+  byId('aiCut').onclick = async () => {
+    const s=session;
+    if (!s || s.pendingAI) return;
+    flush();
+    const prior=s.state;
+    s.pendingAI=true;
+    byId('aiCut').disabled=true;
+    byId('aiHint').textContent='首次需加载模型，正在本机抠图…';
+    try {
+      const matte=await TrySegment.segment(s.source);
+      if (s!==session) return;
+      if (s.state!==prior) {
+        byId('aiHint').textContent='已保留手动修改，可重新尝试 AI 抠图。';
+        return;
+      }
+      if (!matte || !TryCutout.analyze(matte).bounds) {
+        byId('aiHint').textContent='没有分离出清晰主体，请手动修边。';
+        return;
+      }
+      remember();
+      const initial=initialState(TryCutout.isolate(matte) || TryCutout.extract(matte));
+      s.state={...initial, remove:true, aiMask:alphaFrom(matte)};
+      s.tuning=null;
+      s.tool='anchor';
+      s.pendingAI=false;
+      rebuild(true);
+    } catch {
+      if (s===session) byId('aiHint').textContent='模型暂不可用，请手动修边或稍后再试。';
+    } finally {
+      s.pendingAI=false;
+      if (s===session) byId('aiCut').disabled=false;
+    }
+  };
   byId('cutUndo').onclick = () => {
     flush();
     const s = session;
@@ -478,24 +577,18 @@
       byId('cutHint').textContent = '请输入 0.1 至 500 毫米之间的长度，不知道可留空。';
       return;
     }
-    const r = region();
-    const a = anchor();
-    const anchorX = a.x - bounds.x, anchorY = a.y - bounds.y;
-    const i = ((r.y + Math.floor(a.y)) * s.source.width + r.x + Math.floor(a.x)) * 4;
-    if (anchorX < 0 || anchorY < 0 || anchorX >= bounds.width || anchorY >= bounds.height ||
-        !s.work.data[i + 3]) {
+    const product = productFrom(s.work, s.state, s.analysis, lengthMm);
+    if (!product) {
       chooseTool('anchor');
       byId('cutHint').textContent = '佩戴点落在空白处，请点击耳环上的耳针位置。';
       return;
     }
-    const rect = { ...bounds, x: r.x + bounds.x, y: r.y + bounds.y };
-    const image = slice(s.work, rect);
-    const product = { image, anchorX, anchorY, lengthMm, editState: { ...s.state, lengthMm } };
     dialog.close();
     s.onApply(product);
   };
   dialog.addEventListener('close', () => {
     if (!session || dialog.open) return;
+    if (session.pendingAI) window.TrySegment?.cancel();
     if (session.frame) cancelAnimationFrame(session.frame);
     session.canvas.width = session.canvas.height = 1;
     if (session.reference) session.reference.width = session.reference.height = 1;
@@ -506,11 +599,7 @@
   function open(source, onApply, prior = null) {
     const { width, height } = source;
     const cut = TryCutout.extract(source);
-    const initial = {
-      remove: cut.removed, strength: 32, sample: null,
-      crop: { x: 0, y: 0, width, height }, split: cut.splitX,
-      half: cut.splitX ? 'left' : 'all', anchor: null, strokes: []
-    };
+    const initial = initialState(cut);
     const canvas = Studio.makeCanvas(cut);
     const ctx = canvas.getContext('2d');
     session = {
@@ -519,13 +608,15 @@
       history: [], tool: 'anchor', diameter: 18, tolerance: 32
     };
     length.value = prior?.lengthMm ?? '';
+    byId('aiCut').disabled=false;
     surface.classList.remove('dark');
     press(byId('backdrop'), false);
     dialog.showModal();
     view.pan = false;
     press(byId('cutPan'), false);
-    rebuild(true, false, prior ? null : cut);
+    const sameBase = !prior || (prior.remove === cut.removed && !prior.sample && prior.strength === 32);
+    rebuild(true, false, sameBase ? cut : null);
   }
 
-  globalThis.TryProduct = { open };
+  globalThis.TryProduct = { open, automatic };
 })();

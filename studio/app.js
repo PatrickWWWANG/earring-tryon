@@ -11,12 +11,13 @@
   const overlay = document.createElement('canvas');
   const adjusted = new WeakMap();
   let base, preview, state, comparison = false, busy = false;
+  let locating = null, segmenting = null;
   let panel = 'styles', brush = 'repair', erasing = false;
   let applying = null, hover = null, pending = false, drag = null, slider = null;
   let paintCache = {}, prepared, covered, protectedArea, zone;
   let measuring = null, measuringTap = null, coverage = false;
   const brushes = {
-    repair:'只涂原来的耳饰，用周围颜色修补。新耳饰会暂时隐藏，完成后重新显示。',
+    repair:'这里暂时隐藏新耳饰。涂抹旧饰进行修补，用「恢复」擦掉修补。打开「显示笔迹」查看自动和手动范围。',
     hide:'涂出挡在耳饰前的头发或耳垂。用「恢复」让耳饰重新露出。',
     protect:'涂出必须保留的区域。新耳饰或修补笔迹一旦与这里重叠，将无法导出。',
     zone:'如需限制试戴范围，请涂满耳饰和修补可以出现的区域。留空则只按耳饰轮廓和修补笔迹校验。'
@@ -105,7 +106,7 @@
       ['珍珠水滴',161,6,214,499,269,101,.195],
       ['鎏金耳圈',603,42,316,414,760,115,.168],
       ['翡翠方坠',1136,31,255,456,1265,107,.19],
-      ['单钻耳钉',131,628,275,267,270,761,.067],
+      ['单钻耳钉',131,628,275,267,270,761,.047],
       ['星芒流苏',688,504,158,510,766,571,.302],
       ['山茶花',1063,554,403,381,1264,761,.132]
     ];
@@ -127,7 +128,16 @@
   }
 
   function initialItem(design, point=null) {
-    return {design,point,size:100,angle:0,light:100,warmth:0,mirror:false};
+    return {design,point,size:100,angle:0,light:100,warmth:0,mirror:false,perspective:100,autoFit:true};
+  }
+
+  function fitPiece(item) {
+    if (!item.point || !item.autoFit || !window.TryFit) return;
+    const fit=TryFit.estimate(base,{...item.point,faceWidth:state.faceWidth,mirror:item.mirror},item.design);
+    item.light=fit.light;
+    item.angle=fit.angle;
+    item.warmth=fit.warmth;
+    item.perspective=Math.round(fit.widthScale*100);
   }
 
   function portrait(pixels,demo=false) {
@@ -145,9 +155,12 @@
     if (preview) preview.width = preview.height = 0;
     preview = small;
     base = pixels;
-    const design = demo || !state ? styles[0] : selected().design;
+    locating = null;
+    const design = demo || !state ? styles[0] : currentStyle();
     const first = initialItem(design, demo ? {x:896,y:559} : null);
-    state = {items:[first],active:0,repair:[],hide:[],protect:[],zone:[],linked:false,ppm:null,custom:state?.custom || null,demo};
+    state = {items:[first],active:0,repair:[],hide:[],protect:[],zone:[],linked:false,ppm:null,
+      custom:state?.custom || null,unresolved:demo ? null : state?.unresolved || null,demo,
+      faceWidth:null,oldMask:null,oldChecked:false,cleanOld:false};
     history.length = future.length = 0;
     pending = comparison = false;
     hover = applying = drag = slider = null;
@@ -160,6 +173,8 @@
     panel = 'styles';
     view.fit(width,height);
     window.scrollTo(0,0);
+    if (!demo) autoPlace();
+    else { stopCutout(); fitPiece(first); }
   }
 
   function snapshot() {
@@ -172,13 +187,16 @@
     // Avoid retaining an unbounded number of large, previous product cutouts.
     const unique = new Set();
     for (let i=history.length-1;i>=0;i--) {
-      history[i].items.forEach(item=>{if (item.design.source) unique.add(item.design);});
+      history[i].items.forEach(item=>{if (item.design.source) unique.add(item.design.source);});
+      if (history[i].unresolved) unique.add(history[i].unresolved);
       if (unique.size>3) {history.splice(0,i+1); break;}
     }
   }
   function recall(from,to) {
     if (!from.length || busy) return;
     const next = from[from.length-1];
+    locating=null;
+    stopCutout();
     measuring = null;
     coverage = false;
     const changed = Object.keys(brushes).find(id => next[id] !== state[id]);
@@ -194,13 +212,17 @@
   }
 
   function jewelry() {
+    if (state.unresolved) return [];
+    // The atlas was sized on the demo face, which spans 58.4% of that photo.
+    const unit = state.faceWidth ? state.faceWidth/.584
+      : Math.min(base.width,base.height)*(state.demo ? 1 : .72);
     return state.items.filter(item=>item.point).map(item => {
       const {image,anchorX,anchorY,ratio} = item.design;
-      const length = ratio * Math.min(base.width,base.height) * (state.demo ? 1 : .72);
+      const length = ratio*unit;
       const factor = state.ppm && item.design.lengthMm
         ? state.ppm * item.design.lengthMm / Math.max(1,image.height-anchorY)
         : length / image.height;
-      return {image,anchorX,anchorY,scale:factor*item.size/100,warmth:item.warmth,
+      return {image,anchorX,anchorY,scale:factor*item.size/100,widthScale:item.perspective/100,warmth:item.warmth,
         x:item.point.x, y:item.point.y, angle:item.angle,mirror:item.mirror, brightness:item.light/100};
     });
   }
@@ -242,9 +264,15 @@
 
   // Replay vector strokes into a local crop, so zoom never changes brush coverage.
   // Preview and export share the same masks and never infer one from the result.
-  function buildMask(strokes,color='#efb13d') {
-    if (!strokes.length) return null;
+  function buildMask(strokes,color='#efb13d',seed=null) {
+    if (!strokes.length && !seed) return null;
     let x=base.width, y=base.height, right=0, bottom=0;
+    if (seed) {
+      x=seed.x;
+      y=seed.y;
+      right=x+seed.width;
+      bottom=y+seed.height;
+    }
     for (const {points,radius,erase} of strokes) {
       if (erase) continue;
       for (const p of points) {
@@ -259,6 +287,19 @@
     const width=Math.min(right,base.width)-x, height=Math.min(bottom,base.height)-y;
     if (width<=0 || height<=0) return null;
     const ctx=canvasFor(width,height);
+    // The detected mask is the first repair layer. A Restore stroke can
+    // subtract from it just like a manual stroke without touching the source.
+    if (seed) {
+      const layer=ctx.createImageData(seed.width,seed.height);
+      for (let p=0,i=0;p<seed.data.length;p++,i+=4) {
+        if (!seed.data[p]) continue;
+        layer.data[i]=239;
+        layer.data[i+1]=177;
+        layer.data[i+2]=61;
+        layer.data[i+3]=seed.data[p];
+      }
+      ctx.putImageData(layer,seed.x-x,seed.y-y);
+    }
     ctx.translate(-x,-y);
     for (const stroke of strokes) {
       ctx.globalCompositeOperation = stroke.erase ? 'destination-out' : 'source-over';
@@ -275,11 +316,13 @@
     return {mask:{x,y,width,height,data},surface:ctx.canvas};
   }
   function refreshMasks() {
-    if (paintCache.repair !== state.repair) {
-      const mask = buildMask(state.repair);
+    const seed=state.cleanOld ? state.oldMask:null;
+    if (paintCache.repair !== state.repair || paintCache.seed !== seed) {
+      const mask = buildMask(state.repair,'#efb13d',seed);
       const patch = mask && TryEngine.repair(base,mask.mask);
       prepared = mask && {...mask,patch,canvas:makeCanvas(patch)};
       paintCache.repair = state.repair;
+      paintCache.seed = seed;
     }
     if (paintCache.hide !== state.hide) {
       covered = buildMask(state.hide);
@@ -330,7 +373,7 @@
         layer.save();
         layer.translate(piece.x,piece.y);
         layer.rotate(piece.angle*Math.PI/180);
-        layer.scale(piece.mirror ? -piece.scale : piece.scale,piece.scale);
+        layer.scale((piece.mirror ? -1:1)*piece.scale*piece.widthScale,piece.scale);
         layer.drawImage(sprite(piece),-piece.anchorX,-piece.anchorY);
         layer.restore();
       }
@@ -390,7 +433,8 @@
     } else {
       drag = {before:snapshot(),pending,dx:0,dy:0,start:p};
       if (pending) {
-        state.items.push({...selected(),mirror:!selected().mirror,point:p});
+        const mate=selected().design.mate;
+        state.items.push({...selected(),design:mate || selected().design,mirror:mate ? false:!selected().mirror,point:p});
         state.active=1;
         pending = false;
       } else {
@@ -398,7 +442,7 @@
         const layers=jewelry();
         layers.forEach((layer,i)=>{
           const radians = -layer.angle*Math.PI/180, dx=p.x-layer.x,dy=p.y-layer.y;
-          const x = layer.anchorX+(dx*Math.cos(radians)-dy*Math.sin(radians))*(layer.mirror?-1:1)/layer.scale;
+          const x = layer.anchorX+(dx*Math.cos(radians)-dy*Math.sin(radians))*(layer.mirror?-1:1)/(layer.scale*layer.widthScale);
           const y = layer.anchorY+(dx*Math.sin(radians)+dy*Math.cos(radians))/layer.scale;
           const margin=9/(view.scale*layer.scale);
           const d = Math.hypot(dx,dy);
@@ -413,7 +457,7 @@
           drag.dx=selected().point.x-p.x;
           drag.dy=selected().point.y-p.y;
           drag.grab=true;
-        } else selected().point=p;
+        } else selected().point={...selected().point,...p};
       }
     }
     view.draw();
@@ -425,7 +469,7 @@
       hover=p;
     } else if (drag) {
       if (drag.grab && Math.hypot(p.x-drag.start.x,p.y-drag.start.y)*view.scale<2) return;
-      selected().point={x:clamp(p.x+drag.dx,0,base.width-1),y:clamp(p.y+drag.dy,0,base.height-1)};
+      selected().point={...selected().point,x:clamp(p.x+drag.dx,0,base.width-1),y:clamp(p.y+drag.dy,0,base.height-1)};
     } else return;
     view.draw();
   }
@@ -452,7 +496,12 @@
     } else if (drag) {
       if (p && Math.hypot(p.x-drag.start.x,p.y-drag.start.y)*view.scale>=2) move(p);
       const last=drag.before.items[state.active];
-      if (!last || last.point !== selected().point) remember(drag.before);
+      if (!last || last.point !== selected().point) {
+        remember(drag.before);
+        locating=null;
+        if (!last?.point && !state.demo && !state.oldChecked) findOld(false);
+        fitPiece(selected());
+      }
       drag=null;
     }
     sync();
@@ -477,7 +526,7 @@
   function customButtons() {
     const box=$('custom');
     const design=state.custom;
-    box.hidden = !design;
+    box.hidden = !design || !!state.unresolved;
     if (box.current !== design) {
       box.current=design;
       box.replaceChildren();
@@ -492,7 +541,7 @@
         box.append(chooseCustom,edit);
       }
     }
-    if (design) press(box.firstChild,selected().design===design);
+    if (design) press(box.firstChild,currentStyle()===design);
   }
 
   function setControl(id,value,unit) {
@@ -511,15 +560,17 @@
     canvas.classList.toggle('paint',painting || !item.point || pending);
     $('undo').disabled=history.length===0;
     $('redo').disabled=future.length===0;
-    $('export').disabled = busy || !item.point || pending || !!measuring;
-    $('focus').disabled=$('looks').disabled=$('coverage').disabled=!item.point || pending;
+    updateFlow();
+    $('export').disabled = busy || !item.point || pending || !!measuring || !!state.unresolved;
+    $('focus').disabled=$('looks').disabled=$('coverage').disabled=!item.point || pending || !!state.unresolved;
     $('stopMeasure').hidden=!measuring;
-    $('locate').hidden=!!item.point || !!measuring || painting || view.pan || comparison;
+    $('locate').hidden=!!locating || !!item.point || !!measuring || painting || view.pan || comparison;
     $('linkedWrap').hidden=!paired;
     $('measure').disabled=!!measuring;
     $('adjust').inert=!!measuring;
     $('styles').inert=!!measuring;
     $('linked').checked=state.linked;
+    $('autoFit').checked=item.autoFit;
     $('calibrated').hidden=!(state.ppm && item.design.lengthMm);
     $('calibrated').textContent='校准后长度约 '+(item.design.lengthMm*item.size/100).toFixed(1)+' 毫米';
     press($('coverage'),coverage);
@@ -531,18 +582,19 @@
     $('retouch').querySelector('span').textContent=painting?'完成':'精修';
     $('guide').lastElementChild.textContent = view.pan ? '拖动平移，点手形图标返回编辑'
       : comparison ? '正在查看原图' : painting
-      ? '在照片上涂抹，放大后可精细操作' : '点击耳垂放置，拖动耳饰微调';
+      ? '在照片上涂抹，放大后可精细操作' : item.point && !state.unresolved
+      ? '按住原图对比，拖动耳饰微调' : '两张照片即可试戴';
     const hint = comparison ? '正在查看原图'
       : view.pan ? '平移中，点手形图标返回编辑' : pending ? '请点另一侧耳垂放置第二只耳饰'
       : measuring ? (measuring.first ? '点参照物的另一端' : '请点参照物的一端')
       : coverage ? '金色为改动范围，红色为保护区，绿色为允许区'
-      : painting ? '' : !item.point ? '请点耳垂放置耳饰' : '';
+      : painting || locating ? '' : !item.point ? '没有定位到耳垂，请点一下耳洞' : '';
     $('hint').textContent=hint;
     $('hint').hidden=!hint;
     document.querySelectorAll('[data-tab]').forEach(b=>press(b,b.dataset.tab===panel));
-    for (const design of styles) press(design.button,item.design.button===design.button);
+    for (const design of styles) press(design.button,!state.unresolved && item.design.button===design.button);
     customButtons();
-    for (const [id,unit] of [['size','%'],['angle','°'],['light','%'],['warmth','']]) setControl(id,item[id],unit);
+    for (const [id,unit] of [['size','%'],['angle','°'],['light','%'],['warmth',''],['perspective','%']]) setControl(id,item[id],unit);
     press($('flip'),item.mirror);
     $('pair').hidden=!paired;
     press($('first'),state.active===0);
@@ -553,7 +605,8 @@
     document.querySelectorAll('[data-brush]').forEach(b=>press(b,b.dataset.brush===brush));
     press($('paint'),!erasing);
     press($('restore'),erasing);
-    $('clearMask').disabled=!state[brush].length;
+    $('clearMask').disabled=!state[brush].length && !(brush==='repair' && state.cleanOld);
+    $('scanOld').hidden=brush!=='repair' || state.demo || !item.point;
     $('brushHelp').textContent = brushes[brush];
     $('showBrush').parentElement.hidden=brush==='protect' || brush==='zone';
     range($('diameter'));
@@ -571,23 +624,172 @@
     sync();
     if (mobile.matches && window.scrollY>0) window.scrollTo(0,0);
   }
-  function choose(design) {
-    if (selected().design!==design) {
-      remember();
-      // Linked pairs share a style until one side is edited independently.
-      for (const item of targets()) item.design=design;
+  function currentStyle() {
+    const design=selected().design;
+    return design===state.custom?.mate ? state.custom : design;
+  }
+
+  function showPick(id,source,primary,secondary) {
+    const control=$(id);
+    control.classList.toggle('filled',!!source);
+    if (control.photo!==source) {
+      const slot=control.querySelector('.pick-icon');
+      slot.querySelector('canvas')?.remove();
+      if (source) {
+        const pic=source===preview ? preview:makeCanvas(source);
+        const scale=104/Math.max(pic.width,pic.height);
+        const ctx=canvasFor(Math.max(1,Math.round(pic.width*scale)),Math.max(1,Math.round(pic.height*scale)));
+        ctx.drawImage(pic,0,0,ctx.canvas.width,ctx.canvas.height);
+        if (pic!==preview) pic.width=pic.height=0;
+        slot.append(ctx.canvas);
+      }
+      control.photo=source;
+    }
+    control.setAttribute('aria-label',primary);
+    control.querySelector('strong').textContent=primary;
+    control.querySelector('small').textContent=secondary;
+  }
+
+  function updateFlow() {
+    const design=currentStyle();
+    const custom=design.source && !state.unresolved;
+    const uploaded=!state.demo;
+    const placed=!!selected().point;
+    const unknown=!!state.unresolved;
+    const processing=unknown && segmenting===state.unresolved;
+    $('demoLabel').hidden=uploaded;
+    showPick('uploadPhoto',uploaded ? preview:null,uploaded ? '更换人像':'上传人像',
+      !uploaded ? '露出耳垂的照片':locating ? '正在定位…':placed ? '已定位耳垂':'请点耳洞');
+    showPick('addProduct',custom ? design.image:null,custom || unknown ? '更换耳饰':'上传耳饰',
+      processing ? 'AI 抠图中…':unknown ? '可更换商品图':custom
+        ? design.editState?.aiMask ? '已用 AI 抠图':design.mate ? '已分离一对耳饰':'已提取耳饰'
+        : '支持复杂背景');
+    let phase, message;
+    if (processing) {
+      phase='segmenting';
+      message=uploaded ? 'AI 抠图中，首次加载约 20 MB…':'AI 正在抠图，可继续上传人像';
+    } else if (unknown) {
+      phase='cutout';
+      message='耳饰轮廓不清晰，可换图或';
+    } else if (locating) {
+      phase='locating';
+      message=custom ? '正在定位耳垂并检查旧耳饰…':'正在定位耳垂，可继续上传耳饰';
+    } else if (uploaded && !placed) {
+      phase='manual';
+      message='请在照片上点一下耳洞，即可继续试戴';
+    } else if (uploaded && custom) {
+      phase='ready';
+      message='已生成试戴效果，可直接保存';
+    } else if (uploaded) {
+      phase='portrait';
+      message='正在试戴示例款，上传耳饰即可替换';
+    } else if (custom) {
+      phase='product';
+      message='已在示例人像上试戴，上传你的人像即可替换';
+    } else {
+      phase='demo';
+      message='选好两张照片，自动抠图、定位并去除旧耳饰';
+    }
+    if ($('flow').dataset.phase!==phase) $('flow').dataset.phase=phase;
+    if ($('progress').textContent!==message) $('progress').textContent=message;
+    $('manualCutout').hidden=!unknown;
+    $('oldStatus').hidden=!state.oldChecked || !uploaded;
+    $('autoLabel').hidden=!state.oldMask;
+    $('cleanOld').checked=state.cleanOld;
+    $('noOld').hidden=!!state.oldMask;
+    $('noOld').textContent=state.repair.length ? '已手动修补旧耳饰':'未识别到旧耳饰';
+    $('reviewOld').textContent=prepared ? '查看修补':'手动修补';
+  }
+
+  // Order two distinct products by image side, independent of the face
+  // detector's confidence ordering. Do not mirror an already distinct mate.
+  function assignStyle(items,design) {
+    const two=items.length===2;
+    const right=two && items[0].point.x>items[1].point.x ? items[0]:items[1];
+    const wasPair=two && items[0].design!==items[1].design;
+    for (const item of items) {
+      item.design=two && design.mate && item===right ? design.mate:design;
+      if (two && design.mate) item.mirror=false;
+      else if (wasPair) item.mirror=item===right;
+      fitPiece(item);
+    }
+  }
+  function stopCutout() {
+    if (segmenting) window.TrySegment?.cancel();
+    segmenting=null;
+  }
+  function choose(design,automatic=false) {
+    stopCutout();
+    if (currentStyle()!==design || state.unresolved) {
+      // The pending product already has a history entry. Undo should
+      // restore the previous look, not an interrupted model download.
+      if (!automatic) remember();
+      state.unresolved=null;
+      assignStyle(targets(),design);
     }
     if (design.source) state.custom=design;
     showPanel('styles');
   }
+
+  function productDesign(product,source,name='自选耳饰') {
+    const {width,height,data}=product.image;
+    const aspect=height/width;
+    const hole=!data[(Math.floor(height/2)*width+Math.floor(width/2))*4+3];
+    // Without a physical measurement, scale a long drop more generously
+    // than a compact stud. A hollow hoop can be wide as well as long.
+    const ratio=clamp(.047+.12*(aspect-1),hole && aspect>.72 ? .145:.043,.295);
+    return {...product,source,name,ratio};
+  }
+  function useExtracted(source,pair) {
+    const design=productDesign(pair.left,source);
+    if (pair.right) design.mate=productDesign(pair.right,source,'自选耳饰（右）');
+    choose(design,segmenting===source);
+  }
+
+  async function separate(source) {
+    let pair=null;
+    try {
+      const matte=await TrySegment.segment(source);
+      if (matte && segmenting===source) pair=TryProduct.automatic(source,matte);
+    } catch (error) {
+      console.warn(error);
+    }
+    // A new product, manual style change or undo invalidates this cutout.
+    // Changing portrait alone preserves it and the work still in progress.
+    if (segmenting!==source || state.unresolved!==source) return;
+    if (pair) useExtracted(source,pair);
+    else { segmenting=null; sync(); }
+  }
+
+  function acceptPhoto(source) {
+    stopCutout();
+    pending=false;
+    let pair;
+    try { pair=TryProduct.automatic(source); }
+    catch (error) { console.warn(error); }
+    const needsModel=TryCutout.needsModel(source,!!pair);
+    if (pair && !needsModel) return useExtracted(source,pair);
+    remember();
+    state.unresolved=source;
+    if (needsModel) segmenting=source;
+    showPanel('styles');
+    if (needsModel) separate(source);
+  }
+
   function prepareProduct(source,prior=null,previous=null) {
     TryProduct.open(source,product=>{
-      const design={...product,source,name:previous?.name || '自选耳饰',ratio:.22};
+      const design=productDesign(product,source,previous?.name);
+      if (previous?.mate && product.editState.half==='left') design.mate=previous.mate;
       choose(design);
-      showPanel('adjust');
     },prior);
     if (previous?.lengthMm) $('cutLength').value=previous.lengthMm;
   }
+  $('manualCutout').onclick=()=>{
+    if (!state.unresolved) return;
+    stopCutout();
+    sync();
+    prepareProduct(state.unresolved);
+  };
   function change(fn) {
     if (!base || busy) return;
     remember();
@@ -621,7 +823,7 @@
   }
   bindCompare();
 
-  $('closet').onclick=()=>TryBox.closet(selected().design,choose);
+  $('closet').onclick=()=>TryBox.closet(state.unresolved ? null : selected().design,choose);
   $('looks').onclick=()=>{
     showPanel('adjust');
     TryBox.compare(snapshot,()=>{
@@ -653,21 +855,75 @@
     }
     sync();
   };
-  $('locate').onclick=()=>task('正在本机定位耳垂…',async()=>{
-    let points;
-    try { points=await TryPlacement.suggest(preview); }
-    catch { return notify('定位暂不可用，请点照片上的耳垂手动放置。'); }
-    if (!points.length) return notify('没有找到清晰的耳朵，请点耳垂手动放置。');
-    const pins=points.slice(0,2).map(p=>({x:p.x*base.width,y:p.y*base.height})).filter(inBounds);
-    if (!pins.length) return notify('请点耳垂手动放置。');
-    remember();
+  function findOld(snap) {
+    const points=state.items.map(item=>item.point).filter(Boolean);
+    if (!points.length || state.demo) return;
+    const width=state.faceWidth || Math.min(base.width,base.height)*.44;
+    state.oldChecked=true;
+    try {
+      const result=TryRemoval.detect(base,points,width);
+      if (!result?.mask) return;
+      state.oldMask=result.mask;
+      state.cleanOld=true;
+      refreshMasks();
+      if (snap) {
+        for (const [i,point] of (result.pins || []).entries()) {
+          if (point && state.items[i] && inBounds(point) &&
+              Math.hypot(point.x-points[i].x,point.y-points[i].y)<width*.09) state.items[i].point={...state.items[i].point,...point};
+        }
+      }
+      return true;
+    } catch (error) {
+      state.oldMask=null;
+      state.cleanOld=false;
+      console.warn(error);
+      notify('未能自动修补，可在「局部精修」中去除旧耳饰。');
+    }
+  }
+
+  // Detection does not lock the page. Picking a product can finish before
+  // the model loads, so always use the latest design and the same portrait.
+  async function autoPlace() {
+    const input=preview;
+    const request={};
+    locating=request;
+    sync();
+    let suggestions=[];
+    try { suggestions=await TryPlacement.suggest(input); }
+    catch { /* The manual placement hint is shown below. */ }
+    if (locating!==request || preview!==input) return;
+    locating=null;
+    const pins=suggestions.slice(0,2).map(p=>({...p,x:p.x*base.width,y:p.y*base.height})).filter(inBounds);
+    if (!pins.length || selected().point || drag) { sync();return; }
+    const width=suggestions[0].faceWidth*base.width/input.width;
     const first=selected();
+    const design=currentStyle();
+    remember();
+    state.faceWidth=Number.isFinite(width) && width>0 ? width:null;
     state.items=pins.map((point,i)=>({...first,point,mirror:i ? !first.mirror:first.mirror}));
     state.active=0;
     state.linked=pins.length===2;
-    showPanel('adjust');
-    notify('位置为估计值，拖动耳饰即可对准耳洞。');
-  });
+    findOld(true);
+    assignStyle(state.items,design);
+    sync();
+  }
+  $('locate').onclick=autoPlace;
+  $('cleanOld').onchange=()=>change(()=>{ state.cleanOld=$('cleanOld').checked; });
+  $('reviewOld').onclick=()=>{
+    brush='repair';
+    erasing=false;
+    $('showBrush').checked=!!prepared;
+    showPanel('retouch');
+  };
+  $('scanOld').onclick=()=>{
+    const before=snapshot();
+    if (findOld(false)) {
+      remember(before);
+      $('showBrush').checked=true;
+      notify('已标出旧耳饰，可用「恢复」修正范围。');
+    } else notify('未识别到明确的旧耳饰，可直接涂抹需要去除的部分。');
+    sync();
+  };
 
   $('measure').onclick=()=>{
     const item=selected();
@@ -735,7 +991,10 @@
   });
   $('paint').onclick=()=>{view.pan=comparison=erasing=false;sync();};
   $('restore').onclick=()=>{view.pan=comparison=false;erasing=true;sync();};
-  $('clearMask').onclick=()=>change(()=>{state[brush]=[];});
+  $('clearMask').onclick=()=>change(()=>{
+    state[brush]=[];
+    if (brush==='repair') state.cleanOld=false;
+  });
   $('showBrush').onchange=()=>{comparison=false;sync();};
   $('diameter').oninput=()=>{
     document.querySelector('output[for="diameter"]').value=$('diameter').value+' 像素';
@@ -749,7 +1008,7 @@
   $('second').onclick=()=>selectSide(1);
   function selectSide(index) {
     state.active=index;
-    if (selected().design.source) state.custom=selected().design;
+    if (selected().design.source && selected().design!==state.custom?.mate) state.custom=selected().design;
     comparison=false;
     sync();
   }
@@ -765,19 +1024,32 @@
     comparison=view.pan=false;
     sync();
   };
-  $('flip').onclick=()=>change(item=>{item.mirror=!item.mirror;});
+  $('autoFit').onchange=()=>change(()=>{
+    for (const item of targets()) {
+      item.autoFit=$('autoFit').checked;
+      if (item.autoFit) fitPiece(item);
+      else Object.assign(item,{light:100,angle:0,warmth:0,perspective:100});
+    }
+  });
+  $('flip').onclick=()=>change(item=>{item.mirror=!item.mirror;fitPiece(item);});
   const targets = () => state.linked ? state.items : [selected()];
   $('linked').onchange=()=>change(()=>{state.linked=$('linked').checked;});
-  $('reset').onclick=()=>change(()=>targets().forEach(item=>Object.assign(item,initialItem(item.design,item.point))));
+  $('reset').onclick=()=>change(()=>targets().forEach(item=>{
+    Object.assign(item,initialItem(item.design,item.point));
+    fitPiece(item);
+  }));
   $('shrink').onclick=()=>change(()=>targets().forEach(item=>{item.size=Math.max(5,item.size*2/3);}));
-  for (const id of ['size','angle','light','warmth']) {
+  for (const id of ['size','angle','light','warmth','perspective']) {
     const input=$(id);
     input.oninput=()=>{
       if (busy || !state) return;
       if (slider!==id) remember();
       slider=id;
       comparison=false;
-      for (const item of targets()) item[id]=input.valueAsNumber;
+      for (const item of targets()) {
+        item[id]=input.valueAsNumber;
+        if (id!=='size') item.autoFit=false;
+      }
       sync();
     };
     input.onchange=input.onblur=()=>{slider=null;};
@@ -800,9 +1072,9 @@
       const file=$(input).files[0];
       $(input).value='';
       if (!file) return;
-      task(product?'正在处理耳饰…':'正在读取人像…',async()=>{
+      task(product?'正在自动抠图…':'正在读取人像…',async()=>{
         const image=await readFile(file,product);
-        if (product) prepareProduct(image);
+        if (product) acceptPhoto(image);
         else portrait(image);
       });
     };
@@ -810,7 +1082,7 @@
   pick('uploadPhoto','photoFile',false);
   pick('addProduct','productFile',true);
   $('export').onclick=()=>{
-    if (!base || !selected().point || pending || measuring) return;
+    if (!base || !selected().point || pending || measuring || state.unresolved) return;
     if (panel==='retouch' || comparison || coverage) showPanel('adjust');
     task('正在生成并逐像素校验…',()=>TryExport.run(base,jewelry(),prepared?.mask,covered?.mask,
       prepared?.patch,protectedArea?.mask,zone?.mask));
@@ -830,7 +1102,7 @@
     if (!delta) return;
     event.preventDefault();
     const step=event.shiftKey ? 10 : 1;
-    change(item=>{item.point={x:clamp(item.point.x+delta[0]*step,0,base.width-1),
+    change(item=>{item.point={...item.point,x:clamp(item.point.x+delta[0]*step,0,base.width-1),
       y:clamp(item.point.y+delta[1]*step,0,base.height-1)};});
   });
   loadDemo();
