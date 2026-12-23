@@ -103,6 +103,11 @@ aside { min-width:0 }
 .old-status { margin-bottom:10px; color:var(--muted); font-size:13px; min-height:37px; gap:6px; border-radius:9px; padding:0 10px; background:var(--tint) }
 #reviewOld { min-height:36px; font-size:13px; color:var(--brass) }
 #scanOld { margin-top:13px; width:100% }
+#lamaTools { gap:10px; margin:10px 0 14px; font-size:12px; color:var(--muted); line-height:1.6 }
+#lamaTools button { min-height:40px; color:var(--ink) }
+#lamaTools #lamaRun { color:#81521d; background:var(--cream); border-color:#ebd8bd }
+#lamaChoice { flex:0 0 128px }
+#lamaChoice button[aria-pressed=true] { color:#81521d; font-weight:600 }
 .match-row { margin-top:16px; color:#805620 }
 .segment-row { gap:9px; margin:9px 0 }
 #aiHint { font-size:12px; color:var(--muted); text-align:right }

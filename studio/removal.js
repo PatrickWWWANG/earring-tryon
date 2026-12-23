@@ -560,6 +560,42 @@
         for (const p of hole) bits[p]=1;
       }
     });
+
+    // JPEG subsampling can leave a nearly pure red trace after the green
+    // and blue channels clip to black. A bright rim may also end one pixel
+    // past the last pass. Only inspect the pendant and base of the clasp.
+    // Work after hole filling so these additions cannot seal an opening.
+    const fringe=[];
+    const samples=[4,9,14], margin=samples[2]+2;
+    const lower=(top+joint-Math.min(4,Math.floor(joint*.15)))*w;
+    for (const p of queue) {
+      if (p<lower || p<margin*w || p>=bits.length-margin*w ||
+          p%w<margin || p%w>=w-margin) continue;
+      for (const d of directions) {
+        for (let i=1;i<=2;i++) {
+          const q=p+i*d;
+          if (bits[q] || q<lower) break;
+          const k=3*q,r=data[k],g=data[k+1],b=data[k+2];
+          const red=g<10 && b<9 && r<=55 && r>=Math.max(g,b)+11;
+          const j=3*(q+d);
+          const rim=i===1 && data[3*p+1]>g+35 && r>=28 && r<=90 && g<55 &&
+            g>=12 && r>g+8 && Math.abs(b-g)<=7 && !bits[q+d] && data[j]<18 && data[j+1]<9;
+          if (!red && !rim) break;
+          // Compare to separate dark samples. Reject uniform warm hair,
+          // and veto growth near visible skin on either side of the edge.
+          let dark=0, skin=0;
+          for (const dir of directions) for (const step of samples) {
+            const at=q+dir*step, off=3*at;
+            if (bits[at]) continue;
+            if (data[off]<Math.min(18,r-4) && data[off+1]<10 && data[off+2]<12) dark++;
+            if (step===4 && data[off]>50 && data[off+1]>21) skin++;
+          }
+          if (dark<2 || skin>=2) break;
+          fringe.push(q);
+        }
+      }
+    }
+    for (const p of fringe) bits[p]=1;
     return bits;
   }
 
@@ -724,6 +760,34 @@
       pin:{x:view.x+cx*view.step,y:view.y+cy*view.step}};
   }
 
+  // In compressed portraits the casting can leave a thin, darker arc on
+  // skin outside a colored stud. Follow only a rising edge back to skin
+  // from a compact, already verified stud. Never grow across the silhouette.
+  function contactShadow(view, bits, stud) {
+    const {data, w, h, unit} = view;
+    const {width, height, pixels} = stud;
+    if (!width || !height || Math.max(width, height) > unit * .105 ||
+        pixels.length < width * height * .48 || Math.max(width, height) > Math.min(width, height) * 1.6) return;
+    const radius = Math.min(3, Math.round(Math.min(width, height) * .13));
+    const marked = [];
+    for (const p of pixels) {
+      const col = p % w, row = (p-col) / w;
+      if (Math.min(col, row, w-1-col, h-1-row) < radius + 3) continue;
+      for (const step of [1,-1,w,-w,w+1,w-1,1-w,-1-w]) {
+        if (bits[p + step] && bits[p + step*2]) continue;
+        for (let k=1; k<=radius+1; k++) {
+          const q=p+k*step, a=q*3, b=a+3*step, c=b+3*step;
+          if (bits[q]) continue;
+          const g=data[a+1], next=data[b+1], skin=data[c+1];
+          if (bits[q+step] || bits[q+step*2] || skin<60 || data[c]-skin<10 || skin-data[c+2]<4 ||
+              next-g<9 || skin<next-5 || skin-g<14 || g<skin*.33 || data[a]<g+4) break;
+          marked.push(q);
+        }
+      }
+    }
+    for (const p of marked) bits[p]=1;
+  }
+
   function inspect(view,model,drops) {
     const pendant=hangingGold(view,drops);
     if (pendant) return pendant;
@@ -786,6 +850,7 @@
     if (shaped?.pearl) visit(bits,w,h,0,hole=>{
       if (hole.length<=passes*passes) for (const p of hole) bits[p]=1;
     });
+    if (pin && accepted.length===1 && accepted[0]===first) contactShadow(view,bits,first);
     // Never anchor to a lower stone when the clasp was recovered above it.
     const attachment=(accepted[0]===first && pin) || shaped?.pin || null;
     return {view,bits,pin:attachment};

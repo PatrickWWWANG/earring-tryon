@@ -567,7 +567,7 @@
   }
 
   function inpaint(base, crop) {
-    const { x, y, width, height, data, repairedPixels } = crop;
+    const { x, y, width, height, data } = crop;
     const out = new Uint8ClampedArray(width * height * 4);
     const weights = new Float32Array(width * height);
     interpolate(base, crop, out, weights, 1, 0);
@@ -592,10 +592,15 @@
         out[i + 3] = base.data[j + 3];
       }
     }
-    const patch = { x, y, width, height, data: out, repairedPixels };
+    return registerPatch(base, crop, out);
+  }
+
+  function registerPatch(base, crop, data) {
+    const { x, y, width, height, repairedPixels } = crop;
+    const patch = { x, y, width, height, data, repairedPixels };
     // The editor treats the portrait and returned patch as immutable.
     // Keep our own copy of the mask so painting or undoing invalidates it.
-    patches.set(patch, { source: base.data, stride: base.width, crop });
+    patches.set(patch, { source: base.data, stride: base.width, crop, data });
     return patch;
   }
 
@@ -606,17 +611,86 @@
     return crop ? inpaint(base, crop) : null;
   }
 
-  function matchingPatch(base, crop, patch) {
+  function registeredCrop(base, patch) {
     const memo = patches.get(patch);
-    if (!memo || memo.source !== base.data || memo.stride !== base.width ||
-        crop.x !== memo.crop.x || crop.y !== memo.crop.y ||
-        crop.width !== memo.crop.width || crop.height !== memo.crop.height ||
-        crop.pins.length !== memo.crop.pins.length) return false;
-    if (crop.pins.some((p, i) => p.x !== memo.crop.pins[i].x || p.y !== memo.crop.pins[i].y)) return false;
+    if (!memo || memo.source !== base.data || memo.stride !== base.width) return null;
+    const { crop, data } = memo;
+    if (patch.x !== crop.x || patch.y !== crop.y || patch.width !== crop.width ||
+        patch.height !== crop.height || patch.repairedPixels !== crop.repairedPixels ||
+        patch.data !== data || data.length !== crop.data.length * 4) return null;
+    return crop;
+  }
+
+  function matchingPatch(base, crop, patch) {
+    const previous = registeredCrop(base, patch);
+    if (!previous || crop.x !== previous.x || crop.y !== previous.y ||
+        crop.width !== previous.width || crop.height !== previous.height ||
+        crop.pins.length !== previous.pins.length) return false;
+    if (crop.pins.some((p, i) => p.x !== previous.pins[i].x || p.y !== previous.pins[i].y)) return false;
     for (let i = 0; i < crop.data.length; i++) {
-      if (crop.data[i] !== memo.crop.data[i]) return false;
+      if (crop.data[i] !== previous.data[i]) return false;
     }
     return true;
+  }
+
+  // An inference tile includes context. Only the editor's original mask can
+  // authorize changes, even if the model asked for a larger hole.
+  function enhance(base, mask, previewPatch, tiles) {
+    checkRaster(base, 4);
+    checkMask(mask);
+    const crop = cropMask(base, mask);
+    if (!crop || !matchingPatch(base, crop, previewPatch)) {
+      throw new Error('修补区域已变化，请重新修补。');
+    }
+    if (!Array.isArray(tiles) || !tiles.length || tiles.length > 2) {
+      throw new Error('修补结果数量异常。');
+    }
+    for (const tile of tiles) {
+      checkRaster(tile, 4);
+      if (!Number.isSafeInteger(tile.x) || !Number.isSafeInteger(tile.y) ||
+          tile.x < 0 || tile.y < 0 || tile.x > base.width - tile.width ||
+          tile.y > base.height - tile.height || !byteArray(tile.blend) ||
+          tile.blend.length !== tile.width * tile.height) {
+        throw new Error('修补结果的范围或格式无效。');
+      }
+    }
+    const out = new Uint8ClampedArray(previewPatch.data);
+    let covered = false;
+    for (let v = 0; v < crop.height; v++) {
+      const y = crop.y + v;
+      for (let u = 0; u < crop.width; u++) {
+        const p = v * crop.width + u, i = 4 * p;
+        const x = crop.x + u, j = 4 * (y * base.width + x);
+        out[i + 3] = base.data[j + 3];
+        if (!crop.data[p]) {
+          for (let c = 0; c < 3; c++) out[i + c] = base.data[j + c];
+          continue;
+        }
+        // Overlapping tiles compete on confidence, never accumulate opacity.
+        let best, offset, weight = 0;
+        for (const tile of tiles) {
+          const tx = x - tile.x, ty = y - tile.y;
+          if (tx < 0 || ty < 0 || tx >= tile.width || ty >= tile.height) continue;
+          const q = ty * tile.width + tx;
+          if (tile.blend[q] > weight) {
+            best = tile.data;
+            offset = q * 4;
+            weight = tile.blend[q];
+          }
+        }
+        if (!weight) continue;
+        covered = true;
+        // The preview already has mask coverage baked in. Apply the mask
+        // to the model against the portrait once, then mix the two repairs.
+        for (let c = 0; c < 3; c++) {
+          const original = base.data[j + c];
+          const target = original + (best[offset + c] - original) * crop.data[p] / 255;
+          out[i + c] += (target - out[i + c]) * weight / 255;
+        }
+      }
+    }
+    if (!covered) throw new Error('未找到可增强的修补区域。');
+    return registerPatch(base, crop, out);
   }
 
   const linear = new Float64Array(256);
@@ -940,10 +1014,7 @@
   function proof(base, layer, patch, hideMask) {
     checkRaster(base, 4);
     checkMask(hideMask);
-    if (patch) {
-      const memo = patches.get(patch);
-      if (!memo || memo.source !== base.data || memo.stride !== base.width) return null;
-    }
+    if (patch && !registeredCrop(base, patch)) return null;
     return paintLayer(base, patch, hideMask, layer, null);
   }
 
@@ -1027,7 +1098,7 @@
     return { changedOutside, changedInside, maxDeltaOutside };
   }
 
-  const api = Object.freeze({ render, repair, verify, preview, previewStep, proof });
+  const api = Object.freeze({ render, repair, enhance, verify, preview, previewStep, proof });
   if (typeof module === 'object' && module.exports) module.exports = api;
   else root.TryEngine = api;
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -18,6 +18,16 @@ const publicFiles = [
   'studio/drop-model.js',
   'studio/hoop.js',
   'studio/segment.js',
+  'studio/lama.js',
+  'studio/assets/lama/worker.js',
+  'studio/assets/lama/NOTICE.txt',
+  'studio/assets/lama/LICENSE.txt',
+  'studio/assets/lama/manifest.json',
+  ...['encode', 'block', 'decode'].flatMap(stage =>
+    [160, 256].map(side => 'studio/assets/lama/' + stage + '-' + side + '.onnx')),
+  'studio/assets/lama/encode.bin',
+  'studio/assets/lama/decode.bin',
+  ...Array.from({length: 6}, (_, i) => 'studio/assets/lama/block-' + i + '.bin'),
   'studio/assets/segmentation/worker.js',
   'studio/assets/segmentation/ort.wasm.bundle.min.js',
   'studio/assets/segmentation/ort-wasm-simd-threaded.wasm',
@@ -102,7 +112,10 @@ for (const [name, source] of assets) {
     const page = fs.readFileSync(source, 'utf8').replace(
       /(?:src|href)="(studio\/[\w./-]+\.(?:css|js))"/g, (attribute, file) => {
         if (!assets.has(file)) throw new Error('Missing page asset: ' + file);
-        const digest = createHash('sha256').update(fs.readFileSync(assets.get(file))).digest('hex');
+        const hash = createHash('sha256').update(fs.readFileSync(assets.get(file)));
+        // The parent script forwards its version to its lazy worker.
+        if (file === 'studio/lama.js') hash.update(fs.readFileSync(assets.get('studio/assets/lama/worker.js')));
+        const digest = hash.digest('hex');
         return attribute.slice(0, -1) + '?v=' + digest.slice(0, 12) + '"';
       });
     fs.writeFileSync(target, page);

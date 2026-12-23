@@ -282,6 +282,45 @@ async function replacement(demo) {
   const result=draw(width,height);
   result.drawImage(await exportPng(width,height),0,0);
   await closeResult();
+  if (new URLSearchParams(location.search).has('lama')) {
+    check(!get('lamaRun').hidden && !get('lamaRun').disabled, 'Local enhancement is available after detection');
+    get('lamaRun').click();
+    check(!get('lamaCancel').hidden && get('export').disabled, 'Long-running repair can be cancelled');
+    get('lamaCancel').click();
+    check(!get('export').disabled && !get('lamaRun').hidden, 'Cancellation leaves the standard repair usable');
+    get('lamaRun').click();
+    await waitFor(() => get('lamaCancel').hidden, 'Local inpainting');
+    check(get('lamaEnhanced').getAttribute('aria-pressed') === 'true',
+      'Real model selects the enhanced patch. ' + get('lamaStatus').textContent);
+    const enhanced=draw(width,height);
+    enhanced.drawImage(await exportPng(width,height),0,0);
+    await closeResult();
+    const base=old.getImageData(0,0,width,height).data;
+    const normal=result.getImageData(0,0,width,height).data;
+    const neural=enhanced.getImageData(0,0,width,height).data;
+    const truth=demo.getImageData(0,0,width,height).data;
+    let delta=0, before=0, after=0, standard=0;
+    for (let y=0,i=0;y<height;y++) for (let x=0;x<width;x++,i+=4) {
+      for (let c=i;c<i+3;c++) {
+        if (x<817 || x>980 || y<476 || y>769) {
+          if (neural[c]!==base[c]) throw Error('LaMa escaped the repair area');
+        }
+        if (normal[c]!==neural[c]) delta++;
+        if (x<854 || x>940 || y<646 || y>733) continue;
+        before+=Math.abs(base[c]-truth[c]);
+        standard+=Math.abs(normal[c]-truth[c]);
+        after+=Math.abs(neural[c]-truth[c]);
+      }
+    }
+    check(delta>100 && after<before*.65, 'LaMa reduces held-out pearl error by '+
+      Math.round(100*(1-after/before))+'%, standard by '+Math.round(100*(1-standard/before))+'%');
+    get('lamaStandard').click();
+    const restored=draw(width,height);
+    restored.drawImage(await exportPng(width,height),0,0);
+    await closeResult();
+    check(restored.getImageData(0,0,width,height).data.every((v,i)=>v===normal[i]),
+      'Standard mode restores the exact pre-enhancement PNG pixels');
+  }
   const unrepaired=draw(width,height);
   get('cleanOld').click();
   unrepaired.drawImage(await exportPng(width,height),0,0);

@@ -171,6 +171,54 @@
     }
   }
 
+  // The pin can bend upward through the lobe while the fitted ellipse is
+  // already horizontal. Look for a short, narrow contact shadow flanked by
+  // skin, then follow the metal's upper edge just where it exits the skin.
+  // Keep these samples separate from the wire so they cannot move the pin.
+  function post(base,line,side,s,compact) {
+    const [x,y]=line[0],extra=[];
+    const read=(u,v)=>{
+      const i=Math.round(x+side*u*s),j=Math.round(y+v*s);
+      if (i<0 || j<0 || i>=base.width || j>=base.height) return null;
+      const k=4*(i+j*base.width);
+      return {i,j,g:base.data[k+1],warm:base.data[k]-base.data[k+1]};
+    };
+    const skin=p=>p && p.warm>14 && p.g>40;
+    if (!compact) {
+      const seam=[];
+      let prev=0;
+      for (let v=-1;v>=-10;v--) {
+        let best;
+        for (let u=-2;u<=2;u++) {
+          if (Math.abs(u-prev)>1) continue;
+          const a=read(u-3,v),b=read(u+3,v),p=read(u,v);
+          if (!skin(a) || !skin(b) || !p) continue;
+          const rim=Math.min(a.g,b.g);
+          if (p.g<rim*.81 && rim-p.g>17 && (!best || p.g<best.g)) best={...p,u};
+        }
+        if (best) { seam.push(best);prev=best.u; }
+        else if (v<=-3) break;
+      }
+      // Reject a crease continuing up the ear, or isolated skin texture.
+      if (seam.length<3 || seam[seam.length-1].j<=Math.round(y-10*s)) return extra;
+      extra.push(...seam);
+    }
+    for (let u=0;u<=12;u+=.5) {
+      for (let v=-4;v<=3;v++) {
+        const above=read(u,v-4),p=read(u,v),below=read(u,v+3);
+        if (!skin(above) || !p || !below) continue;
+        const edge=compact
+          ? above.g-p.g>24 && above.g-below.g>32
+          : p.g-above.g>24 && p.g-below.g>32 && above.warm-p.warm>8;
+        // Do not pick up an unrelated glint or shadow detached from the arc.
+        if (!edge || !line.some(([a,b])=>(a-p.i)**2+(b-p.j)**2<=((compact?7:5)*s)**2)) continue;
+        extra.push(p);
+        break;
+      }
+    }
+    return extra;
+  }
+
   function find(base,point,faceWidth) {
     if (!point || Math.abs(point.side)!==1 || faceWidth<145 || !Number.isFinite(point.x+point.y) ||
         point.x<0 || point.y<0 || point.x>=base.width || point.y+faceWidth*.24>=base.height) return null;
@@ -186,20 +234,25 @@
     if (!path) return null;
     const line=path.map(([x,y])=>[point.x+side*(x-X)*scale,point.y+(y-Y)*scale]);
     if (compact) clasp(base,line,side,scale);
+    const extra=post(base,line,side,scale,compact);
     const radius=Math.max(2,(compact?5.9:4.5)*scale);
     const left=Math.max(0,Math.floor(Math.min(...line.map(p=>p[0]))-radius));
-    const top=Math.max(0,Math.floor(Math.min(...line.map(p=>p[1]))-radius));
+    const top=Math.max(0,Math.floor(Math.min(...line.map(p=>p[1]),...extra.map(p=>p.j))-radius));
     const w=Math.min(base.width,Math.ceil(Math.max(...line.map(p=>p[0]))+radius+1))-left;
     const h=Math.min(base.height,Math.ceil(Math.max(...line.map(p=>p[1]))+radius+1))-top;
     const bits=new Uint8Array(w*h);
+    function paint(x,y,r) {
+      for (let j=Math.max(top,Math.ceil(y-r));j<=Math.min(top+h-1,y+r);j++)
+        for (let i=Math.max(left,Math.ceil(x-r));i<=Math.min(left+w-1,x+r);i++)
+          if ((i-x)**2+(j-y)**2<=r**2) bits[i-left+(j-top)*w]=1;
+    }
     for (const [x,y] of line) {
       const d=Math.min(Math.hypot(x-line[0][0],y-line[0][1]),
         Math.hypot(x-line[line.length-1][0],y-line[line.length-1][1]));
       const r=Math.min(radius,(compact ? .87:.59)*radius+.18*d);
-      for (let j=Math.max(top,Math.ceil(y-radius));j<=Math.min(top+h-1,y+radius);j++)
-        for (let i=Math.max(left,Math.ceil(x-radius));i<=Math.min(left+w-1,x+radius);i++)
-          if ((i-x)**2+(j-y)**2<=r**2) bits[i-left+(j-top)*w]=1;
+      paint(x,y,r);
     }
+    for (const p of extra) paint(p.i,p.j,Math.max(1,1.8*scale));
     return {view:{x:left,y:top,w,h,step:1},bits,pin:{x:line[0][0],y:line[0][1]}};
   }
   if (typeof module==='object' && module.exports) module.exports={find};

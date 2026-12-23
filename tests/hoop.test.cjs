@@ -63,6 +63,29 @@ test('Short arcs, high-frequency texture, profile edges and cropped lobes are in
   assert.equal(hoop.find(base,{...point,y:318},300),null);
 });
 
+test('A short shadow above a bright hoop post is removed without following a skin fold',()=>{
+  for (const [side,s,depth] of [[1,1,7],[-1,2,7],[1,1,15],[1,1,2]]) {
+    const {base,point,center}=scene(side,s,44,65,5);
+    const [cx,cy]=center;
+    for (let j=-16*s;j<0;j++) for (let i=-8*s;i<=14*s;i++) {
+      const u=i/s,v=j/s;
+      let color=skin;
+      if (Math.abs(u)<1 && v>=-depth && v<=-2) color=[101,47,39,255];
+      if (u>0 && u<10 && Math.abs(v+3-.3*u)<.6) color=gray(192);
+      if (u>=10 && v>=-1) color=gray(200);
+      base.data.set(color,4*(cx+i*side+(cy+j)*base.width));
+    }
+    const {bits,view}=hoop.find(base,point,300*s);
+    const active=(u,v)=>{
+      const x=cx+side*u*s-view.x,y=cy+v*s-view.y;
+      return y>=0 && y<view.h && !!bits[x+y*view.w];
+    };
+    assert.equal(active(0,-6),depth===7);
+    assert.ok(active(3,-2));
+    assert.ok(!active(4,-6) && !active(-4,-6) && !active(0,-10));
+  }
+});
+
 test('A thick warm loop on hair is supported by both flanks and a dark opening',()=>{
   const point={x:114,y:84,side:-1};
   const loop=raster(210,210,(x,y)=>{
@@ -75,6 +98,15 @@ test('A thick warm loop on hair is supported by both flanks and a dark opening',
   const active=(x,y)=>hit.bits[(y-hit.view.y)*hit.view.w+x-hit.view.x];
   assert.ok(active(91,122) && active(129,122) && active(110,149));
   assert.equal(active(110,121),0);
+  // The dark upper lip of a copper clasp lies above the fitted highlight.
+  for (let y=92;y<98;y++) for (let x=100;x<=106;x++) {
+    loop.data.set([133,48,31,255],4*(x+y*loop.width));
+  }
+  const {view,bits}=hoop.find(loop,point,300);
+  const covered=(x,y)=>bits[x-view.x+(y-view.y)*view.w];
+  assert.equal(covered(101,92),1);
+  assert.equal(covered(101,89),0);
+  assert.equal(covered(110,121),0);
 });
 
 test('Only a verified free hook leg disappears from the posed copy',()=>{

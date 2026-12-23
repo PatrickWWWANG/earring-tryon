@@ -90,6 +90,21 @@ test('Gold, silver, pearl and saturated gemstone studs give a tightly cropped pr
   }
 });
 
+test('A compact stud includes the fading contact shadow but stops before an adjacent dark silhouette', () => {
+  const portrait=paint((x,y)=>{
+    const r=offset(x,y);
+    if (r<=9) return [35,75,157];
+    if (x>left.x+9) return [16,10,8];
+    if (r<=10) return [122,68,50];
+    if (r<=11) return [163,104,73];
+    return skin;
+  });
+  const {mask}=detect(portrait,[left],300);
+  assert.ok(marked(mask,left.x-11,left.y));
+  assert.ok(!marked(mask,left.x-12,left.y));
+  assert.ok(!marked(mask,left.x+11,left.y));
+});
+
 test('The trained fallback recovers a dark reflective stud and a deep blue stone', () => {
   for (const [color,shine] of [[[20,24,27],true],[[18,28,48],false]]) {
     const portrait=paint((x,y)=>{

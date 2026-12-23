@@ -31,6 +31,7 @@
   <script defer src="studio/audit.js"></script>
   <script defer src="studio/export.js"></script>
   <script defer src="studio/hit.js"></script>
+  <script defer src="studio/lama.js"></script>
   <script defer src="studio/app.js"></script>
 </head>
 <body>
@@ -113,6 +114,15 @@
             <label class="check" id="autoLabel"><input type="checkbox" id="cleanOld">自动去除旧耳饰</label>
             <span id="noOld" hidden>未识别到旧耳饰</span>
             <button class="plain" id="reviewOld">查看修补</button>
+          </div>
+          <div id="lamaTools" class="line" hidden>
+            <p id="lamaStatus" role="status"></p>
+            <button id="lamaRun" class="outline" aria-describedby="lamaStatus">增强修补</button>
+            <button id="lamaCancel" class="outline" hidden>取消增强</button>
+            <div id="lamaChoice" class="switch" role="group" aria-label="旧耳饰修补效果" hidden>
+              <button id="lamaStandard">标准</button>
+              <button id="lamaEnhanced">增强</button>
+            </div>
           </div>
           <div id="custom" hidden></div>
           <div class="line collection-title">
@@ -202,6 +212,7 @@
       <li><b>移动和缩放。</b>单指拖动照片，耳饰随照片一起移动。按住耳饰拖动，只移动这只耳饰。双指可缩放或平移，点「回中」恢复视图。移动画面不会裁剪成图。</li>
       <li><b>按需微调。</b>也可以在「手动调整」中选「点选位置」，再点一下耳洞。用「编辑抠图」切换左右款、修边或重新标记耳针。到「手动调整」可关闭光线和角度匹配、加戴另一只或校准尺寸。</li>
       <li><b>精修局部。</b>识别到原有耳饰后会自动修补，可随时关闭。若有遗漏，到「局部精修」中用「去旧饰」补涂，用「遮挡」让耳饰藏到发丝后。需要严格保护的部位可用「保护区」标出。</li>
+      <li><b>增强修补。</b>如果耳垂或发丝不自然，可点「增强修补」在本机处理。首次下载建议使用无线网络。切换「标准」和「增强」对比，保存时使用当前效果。改动去旧饰范围后需要重新增强。</li>
       <li><b>逐像素校验。</b>保存前会检查原尺寸 PNG，只有新耳饰可见部分和已启用的旧饰修补区允许变化。基准是浏览器解码后、不透明的标准色彩空间人像。</li>
     </ol>
     <div class="line"><button class="plain" id="demo">恢复示例人像</button><button class="primary" data-close>知道了</button></div>

@@ -1,0 +1,61 @@
+{
+  "bits": 8,
+  "files": {
+    "encode-160.onnx": [
+      1751,
+      "1b23668ae855afe6b618114150ba85f4e0688bf6d9e83dc0695ebbd618c2d22b"
+    ],
+    "encode-256.onnx": [
+      1751,
+      "5093f34e9157bb8e91e50287fd9adf225f63231a59c84828619d57030e0ea9c1"
+    ],
+    "encode.bin": [
+      1699072,
+      "732adb801860a5e3bdfc648d05ce270e634a53328a593fb593b5f3d1cf0cea4e"
+    ],
+    "block-160.onnx": [
+      21080,
+      "ffa6f5ac8ce2a57900b1f0edb8f393555e9c5da875b5c8fc3d51f1991917b3e2"
+    ],
+    "block-256.onnx": [
+      46236,
+      "3d78a3055e830229c64c6384a217b4ea167d23538c66cc112729b161cfce39d5"
+    ],
+    "block-0.bin": [
+      8523264,
+      "98f84b6a2b19ae7aca65507078ee8e162060e24a9735d9b1b71331c379c65084"
+    ],
+    "block-1.bin": [
+      8523264,
+      "19955d80be2ef80d8685b98a5ea8a83dba672b908ef69fa76589624a5bab2810"
+    ],
+    "block-2.bin": [
+      8523264,
+      "145195e81bb3f4d45a153c7963ab9c564a041b276cf9e921b9055b8fe614867c"
+    ],
+    "block-3.bin": [
+      8523264,
+      "915b76af7e051bbe82e199c2a94f34b209d92e01f2c9b426b19920c06a0bbc94"
+    ],
+    "block-4.bin": [
+      8523264,
+      "a7e7b763c1729eb096a0556c2d4ea5c35fde6282c0da05e7333a0510a635db88"
+    ],
+    "block-5.bin": [
+      8523264,
+      "28819a7fa76e7a4ae9bab50677351c3bbd16fddcafdf528529167e85de91b6fa"
+    ],
+    "decode-160.onnx": [
+      1246,
+      "5a2b809d6c1191ab78424b0436dc9ef618018aef985745d5bb5393a95cabcf64"
+    ],
+    "decode-256.onnx": [
+      1246,
+      "351d32fba8a064cb355e05bf09a7dc444c5323e53ac7899cb99707277e4c1768"
+    ],
+    "decode.bin": [
+      1684492,
+      "9f4e4794d34a8c4a2809172d87d49208e62c2a482eccc1c38f96324f9be99cc2"
+    ]
+  }
+}

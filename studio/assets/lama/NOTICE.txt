@@ -1,0 +1,22 @@
+LaMa inpainting model
+Copyright 2021 Samsung Research
+Apache License 2.0. See LICENSE.txt in this directory.
+
+Original project https://github.com/advimman/lama
+Resolution-robust Large Mask Inpainting with Fourier Convolutions
+Roman Suvorov et al., WACV 2022. https://arxiv.org/abs/2109.07161
+
+Based on the Big-LaMa ONNX conversion by Carve
+https://huggingface.co/Carve/LaMa-ONNX
+and the 256px web export by sirpibeyond
+https://huggingface.co/sirpibeyond/lama-web-onnx/tree/06cc043e30b0e0afc94e631543aefdde9b4cacfe
+File lama_web_v3_256.onnx
+SHA-256 4b008724d230d71236e3f1e67cfcc4a2c3af6eae60cdaaa0f8c5f291f1bfcd99
+
+Modified for Earring Try-On. tools/pack_lama.py separates the encoder,
+shared residual graph and decoder. It replaces the Fourier expansion
+with normalized matrix products, supports 160 and 256 pixel inputs and
+overlapping convolution strips, and stores large weights as scaled
+8-bit integers in eight binary files. The worker runs the model locally
+using the ONNX Runtime Web binaries in ../segmentation. See the notices
+and runtime license there. No inference server is required.

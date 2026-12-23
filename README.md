@@ -22,6 +22,12 @@ Open [the editor](http://127.0.0.1:8080/). Local development needs no build step
 
 The editor can search overlapping crops, compensate for low contrast and retry rotated faces. It uses facial landmarks to estimate placement. Two lightweight classifiers help detect dark studs and dangling gold earrings. Local shape and color checks also look for reflective hoops, pearl studs and colored drops. The cutout editor uses U²-NetP for complex backgrounds. The first complex cutout loads about 20 MB of model and runtime files from this site. It requires a browser with module workers and WebAssembly SIMD. A timeout or a weak result leaves the manual editor available. No photo or face crop is sent to an inference service. See the [processing details](./DESIGN.md#images-and-placement) and [model notices](./studio/assets/segmentation/NOTICE.txt).
 
+### Enhanced local repair
+
+Standard removal runs automatically. If a repair mask exists, choose the enhancement button to run [LaMa](./studio/assets/lama/NOTICE.txt) on the device. Switch between standard and enhanced previews before saving. If detection misses a piece, paint it in the retouch panel first. Only the most recent enhanced patch stays in memory. Replacing a portrait or changing the removal mask may require another run.
+
+The first run requests up to about 70 MB of static assets over HTTPS, including the shared runtime. Use Wi-Fi if possible. The site never sends a portrait, crop or mask to a server. The browser controls cache retention. An unsupported device, a failed download, a timeout or cancellation leaves the standard result available. The model estimates hidden content. Inspect earlobe edges, overlapping strands and large occlusions before export.
+
 ### Moving and zooming
 
 - Drag the portrait to pan the entire preview at any zoom. Pinch to move and zoom around the midpoint. Recenter to restore the full view. These gestures leave export framing and history unchanged.
@@ -74,7 +80,17 @@ Install Python and Pillow for the WebP fixtures. The [catalog tests](./tests/cat
 
 The [placement tests](./tests/placement.test.cjs) transform one bundled portrait. The [repair tests](./tests/removal-range.test.cjs) generate local scenes with varied lighting, face widths and distractions. They check mask precision, coverage and attachment error. The [contact shadow tests](./tests/drop-boundary.test.cjs) check removal near intact skin and hollow jewelry. The [earlobe tests](./tests/lobe-contour.test.cjs) measure contour position, abrupt steps, blur and color error against known clean patches. They also check that two ears use independent curves and that a changed attachment invalidates an old preview. These controlled tests detect regressions. They cannot estimate accuracy on the population of real uploads.
 
-While the local server is running, open the [browser smoke test](http://127.0.0.1:8080/tests/browser.html) and look for `PASS`. After building, run the [full browser test](http://127.0.0.1:8080/tests/browser.html?dist&ai) for the deployed layout, including real segmentation inference on a multicolor background. The optional [offline checker](./verify_pixels.py) runs separately from the app.
+While the local server is running, open the [browser smoke test](http://127.0.0.1:8080/tests/browser.html) and look for `PASS`. After building, run the [full browser test](http://127.0.0.1:8080/tests/browser.html?dist&ai&lama) for real segmentation and inpainting, cancellation, comparison and PNG verification. The optional [offline checker](./verify_pixels.py) runs separately from the app.
+
+### Rebuilding model assets
+
+Deployment uses the checked-in files directly. To reproduce the LaMa package, download the [pinned source export](https://huggingface.co/sirpibeyond/lama-web-onnx/resolve/06cc043e30b0e0afc94e631543aefdde9b4cacfe/lama_web_v3_256.onnx) into the ignored `private/` directory. Use Python 3.13, NumPy 2.1.3 and ONNX 1.18.0. The packer checks the source digest before loading it.
+
+```sh
+python tools/pack_lama.py private/lama_web_v3_256.onnx private/rebuilt
+```
+
+Compare the generated files with `studio/assets/lama/` before replacing any assets. The client pins the SHA-256 digest of the manifest in `studio/lama.js`. The [package tests](./tests/lama.test.cjs) validate the files, graph variants and runtime digest.
 
 The [jewelry box browser test](http://127.0.0.1:8080/tests/box-browser.html?dist) runs against the build on localhost with a temporary database. It exercises legacy data, storage permission handling, backup integrity, share cancellation, photo sets, merge previews, rollback, concurrent writes and capacity. The mobile tests simulate WeChat and its share API. For a device check, use WeChat on an iPhone to save and verify a test collection through both Files and Photos, then import into a separate browser and compare. Keep the source collection intact.
 

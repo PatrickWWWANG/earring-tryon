@@ -15,6 +15,7 @@
   let panel = 'styles', brush = 'repair', erasing = false;
   let applying = null, hover = null, pending = false, drag = null, slider = null;
   let paintCache = {}, prepared, covered, protectedArea, zone;
+  let lamaJob = null, lamaCache = null, lamaError = '';
   let measuring = null, tapIntent = null, reposition = false, coverage = false;
   const brushes = {
     repair:'这里暂时隐藏新耳饰。涂抹旧饰进行修补，用「恢复」擦掉修补。打开「显示笔迹」查看自动和手动范围。',
@@ -29,6 +30,7 @@
 
   async function task(label, fn) {
     if (busy) return;
+    stopLama();
     busy = true;
     $('busy').hidden = false;
     $('busy').querySelector('span').textContent = label;
@@ -143,6 +145,8 @@
   }
 
   function portrait(pixels,demo=false) {
+    stopLama();
+    lamaCache=null;
     const {width,height} = pixels;
     const surface = makeCanvas(pixels);
     const factor = Math.min(1,2200/Math.max(width,height));
@@ -197,6 +201,7 @@
   }
   function recall(from,to) {
     if (!from.length || busy) return;
+    stopLama();
     const next = from[from.length-1];
     locating=null;
     stopCutout();
@@ -340,11 +345,27 @@
   function refreshMasks() {
     const seed=state.cleanOld ? state.oldMask:null;
     if (paintCache.repair !== state.repair || paintCache.seed !== seed) {
+      stopLama();
+      lamaError='';
       const mask = buildMask(state.repair,'#efb13d',seed);
       const patch = mask && TryEngine.repair(base,mask.mask);
-      prepared = mask && {...mask,patch,canvas:makeCanvas(patch)};
+      const next = mask && {...mask,standard:patch,patch,canvas:makeCanvas(patch)};
+      if (prepared) {
+        prepared.canvas.width=prepared.surface.width=0;
+      }
+      prepared=next;
       paintCache.repair = state.repair;
       paintCache.seed = seed;
+    }
+    if (prepared) {
+      const result=currentLama();
+      const patch=result && state.lama===result.key ? result.patch:prepared.standard;
+      if (prepared.patch!==patch) {
+        // Reuse the canvas, but invalidate the jewelry proof by identity.
+        const pixels=new ImageData(patch.data,patch.width,patch.height);
+        prepared.canvas.getContext('2d').putImageData(pixels,0,0);
+        prepared={...prepared,patch};
+      }
     }
     if (paintCache.hide !== state.hide) {
       covered = buildMask(state.hide);
@@ -359,6 +380,83 @@
       paintCache.zone = state.zone;
     }
   }
+
+  // Keep one enhanced patch per portrait. History carries a small selection
+  // key, never a second set of portrait pixels, model tiles or WASM buffers.
+  function currentLama() {
+    return lamaCache && lamaCache.strokes===state.repair && lamaCache.seed===paintCache.seed ? lamaCache:null;
+  }
+
+  function stopLama() {
+    if (!lamaJob) return;
+    const job=lamaJob;
+    lamaJob=null;
+    job.abort();
+  }
+
+  function updateLama() {
+    const tools=$('lamaTools');
+    tools.hidden=!prepared || (!lamaJob && panel!=='styles' && !restoring());
+    if (tools.hidden) return;
+    const anchor=panel==='styles' ? $('oldStatus') : panel==='retouch' ? $('scanOld') : $('adjust').firstElementChild;
+    if (tools.previousElementSibling!==anchor) anchor.after(tools);
+    if (lamaJob) return;
+    const result=currentLama();
+    const available=typeof AbortController==='function' && window.TryLama?.available() && typeof TryEngine.enhance==='function';
+    $('lamaRun').hidden=!!result || !available;
+    $('lamaRun').disabled=!!segmenting || !!locating || busy;
+    $('lamaRun').textContent=lamaError ? '重试增强':'增强修补';
+    $('lamaCancel').hidden=true;
+    $('lamaChoice').hidden=!result;
+    if (result) {
+      press($('lamaStandard'),state.lama!==result.key);
+      press($('lamaEnhanced'),state.lama===result.key);
+    }
+    const message=result ? '切换对比，保存当前效果'
+      : !available ? '此设备暂不支持增强，已使用标准修补。'
+      : segmenting || locating ? '正在处理照片，完成后可增强修补。'
+      : lamaError || '本机处理 · 首次下载约 '+TryLama.sizeMB+' MB';
+    if ($('lamaStatus').textContent!==message) $('lamaStatus').textContent=message;
+  }
+
+  function selectRepair(key) {
+    $('showBrush').checked=false;
+    comparison=coverage=false;
+    if (state.lama===key) sync();
+    else change(()=>{ state.lama=key; });
+  }
+  $('lamaStandard').onclick=()=>selectRepair(null);
+  $('lamaEnhanced').onclick=()=>{ if (currentLama()) selectRepair(lamaCache.key); };
+  $('lamaCancel').onclick=()=>{ stopLama(); sync(); };
+  window.addEventListener('pagehide',()=>{ if (lamaJob) { stopLama(); sync(); } });
+  $('lamaRun').onclick=async()=>{
+    if (!prepared || lamaJob || currentLama() || busy || segmenting || locating ||
+        document.querySelector('dialog[open]') || !window.TryLama?.available()) return;
+    const job=lamaJob=new AbortController();
+    lamaError='';
+    $('lamaRun').hidden=true;
+    $('lamaCancel').hidden=false;
+    $('lamaStatus').textContent='正在准备本机增强…';
+    sync();
+    try {
+      const tiles=await TryLama.run(base,prepared.mask,{
+        signal:job.signal,
+        onProgress(message) { if (job===lamaJob) $('lamaStatus').textContent=message; }
+      });
+      if (job!==lamaJob) return;
+      const patch=TryEngine.enhance(base,prepared.mask,prepared.standard,tiles);
+      lamaCache={strokes:state.repair,seed:paintCache.seed,patch,key:{}};
+      lamaJob=null;
+      selectRepair(lamaCache.key);
+    } catch (error) {
+      if (job.signal.aborted) return;
+      lamaJob=null;
+      if (currentLama()) lamaCache=null;
+      const detail=/[\u4e00-\u9fff]/.test(error?.message) ? error.message : '增强失败。';
+      lamaError=detail+'已保留标准修补。';
+      sync();
+    }
+  };
 
   function draw(ctx, viewport, clean=false) {
     if (!base) return;
@@ -607,12 +705,13 @@
     $('undo').disabled=history.length===0;
     $('redo').disabled=future.length===0;
     updateFlow();
-    $('export').disabled = busy || !item.point || pending || reposition || !!measuring || !!state.unresolved;
+    updateLama();
+    $('export').disabled = busy || !!lamaJob || !item.point || pending || reposition || !!measuring || !!state.unresolved;
     $('focus').disabled=$('looks').disabled=$('coverage').disabled=!item.point || pending || !!state.unresolved;
     $('stopMeasure').hidden=!measuring;
     $('locate').hidden=!!locating || !!item.point || !!measuring || painting || view.pan || comparison;
     $('linkedWrap').hidden=!paired;
-    $('measure').disabled=!!measuring;
+    $('measure').disabled=!!measuring || !!lamaJob;
     $('adjust').inert=!!measuring;
     $('styles').inert=!!measuring;
     $('linked').checked=state.linked;
@@ -840,6 +939,7 @@
   }
 
   function prepareProduct(source,prior=null,previous=null) {
+    if (lamaJob) { stopLama(); sync(); }
     TryProduct.open(source,product=>{
       const design=productDesign(product,source,previous?.name);
       if (previous?.mate && product.editState.half==='left') design.mate=previous.mate;
@@ -1160,7 +1260,7 @@
   pick('uploadPhoto','photoFile',false);
   pick('addProduct','productFile',true);
   $('export').onclick=()=>{
-    if (!base || !selected().point || pending || reposition || measuring || state.unresolved) return;
+    if (!base || lamaJob || !selected().point || pending || reposition || measuring || state.unresolved) return;
     if (panel==='retouch' || comparison || coverage) showPanel('adjust');
     task('正在生成并逐像素校验…',()=>TryExport.run(base,jewelry(),prepared?.mask,covered?.mask,
       prepared?.patch,protectedArea?.mask,zone?.mask));

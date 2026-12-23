@@ -2,6 +2,7 @@
 *.webp binary
 *.tflite binary
 *.onnx binary
+*.bin binary
 *.wasm binary
 studio/assets/segmentation/*.min.js binary
 studio/assets/segmentation/*.txt binary
