@@ -271,3 +271,21 @@ test('color found occasionally on the backing cannot erase a saturated gemstone'
   assert.equal(result.data[(160*width + 160)*4 + 3], 255);
   assert.equal(result.data[(160*width + 110)*4 + 3], 0);
 });
+
+test('a weak silver setting must attach to a confident blue gem before recovery', () => {
+  const width = 320, height = 320;
+  const data = new Uint8ClampedArray(width * height * 4);
+  const mask = new Float32Array(width * height);
+  for (let y = 0, p = 0; y < height; y++) {
+    for (let x = 0; x < width; x++, p++) {
+      const gem = x >= 110 && x <= 210 && y >= 130 && y <= 235;
+      const silver = y >= 81 && y < 130 && (Math.abs(x - 160) < 18 || Math.abs(x - 50) < 12);
+      data.set(gem ? [12, 34, 150, 255] : silver ? [215, 220, 225, 255] : [121, 74, 78, 255], p * 4);
+      mask[p] = gem ? 1 : silver ? 0.15 : 0;
+    }
+  }
+  const source = {width, height, data};
+  const result = refine(source, prepare(source), mask);
+  assert.equal(result.data[(95*width + 160)*4 + 3], 255);
+  assert.equal(result.data[(95*width + 50)*4 + 3], 0);
+});

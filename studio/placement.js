@@ -295,7 +295,7 @@
 
   // A second pass in the opposite orientation reduces directional bias. Only
   // average predictions that agree on the same side of the same face.
-  function* mirror(model, image, face, points) {
+  function* mirror(model, image, face, points, requireAgreement = false) {
     if (!points.length) return [];
     const flipped = new Uint8ClampedArray(image.data.length);
     const src = new Uint32Array(image.data.buffer, image.data.byteOffset, size * size);
@@ -310,11 +310,13 @@
     const reverse = lobes(reverseFace, { ...image, data:flipped,
       x:image.width - image.x - size/image.s });
     let {faceWidth, roll, yaw} = points[0];
+    const confirmed = [];
     for (const point of points) {
       const match = reverse.find(p => p.side === -point.side && Math.hypot(
         (1 - p.x - point.x) * image.width, (p.y - point.y) * image.height
       ) * image.s < face.width * 0.14);
       if (match) {
+        confirmed.push(point);
         point.x = (point.x + 1 - match.x) / 2;
         point.y = (point.y + match.y) / 2;
         faceWidth = (points[0].faceWidth + match.faceWidth) / 2;
@@ -323,7 +325,7 @@
       }
     }
     for (const point of points) Object.assign(point, {faceWidth, roll, yaw});
-    return points;
+    return requireAgreement ? confirmed : points;
   }
 
   function bounds(face, image) {
@@ -331,14 +333,14 @@
       width:face.width/image.s };
   }
 
-  function* passes(model, image, refocus) {
-    const face = yield* detect(model, image.data);
+  function* passes(model, image, refocus, face, recovery = false) {
+    if (face === undefined) face = yield* detect(model, image.data);
     if (!face) return [];
     const points = lobes(face, image);
     // A few detector pixels can span the whole lobe on a small face. Read
     // one tighter crop from the preview, never from the 128 px model input.
     // Mirror only after choosing a scale, so this costs one extra detection.
-    if (refocus && face.width < 28) {
+    if (refocus && (face.width < 28 || recovery)) {
       const coarse = bounds(face, image);
       const side = 3.25 * coarse.width;
       const origin = (center, limit) => side >= limit ? (limit - side)/2 :
@@ -346,10 +348,16 @@
       yield;
       const crop = refocus({side, x:origin(coarse.x, image.width), y:origin(coarse.y, image.height)});
       const detail = yield* detect(model, crop.data);
-      if (detail && detail.score >= 0.72) {
+      if (detail && detail.score >= (recovery ? 0.8 : 0.72)) {
         const fine = bounds(detail, crop);
+        // Small, distant faces often produce inflated boxes and inaccurate
+        // ear keypoints. Confirm the face center, then trust only the sharper
+        // crop's landmarks when its reflection also agrees.
+        if (recovery && sameFace(coarse, fine)) {
+          return yield* mirror(model, crop, detail, lobes(detail, crop), true);
+        }
         // A second person in the crop must not take over the first face.
-        if (fine.width >= coarse.width * 0.65 && fine.width <= coarse.width * 1.4 &&
+        if (!recovery && fine.width >= coarse.width * 0.65 && fine.width <= coarse.width * 1.4 &&
             Math.hypot(fine.x - coarse.x, fine.y - coarse.y) <= coarse.width * 0.28) {
           const refined = lobes(detail, crop).filter(p => !points.length || points.some(q =>
             p.side === q.side && Math.hypot((p.x-q.x)*image.width, (p.y-q.y)*image.height)
@@ -360,7 +368,125 @@
         }
       }
     }
+    if (recovery) return [];
     return yield* mirror(model, image, face, points);
+  }
+
+  function sameFace(a, b) {
+    const ratio = b.width / a.width;
+    return ratio >= 0.5 && ratio <= 1.6 &&
+      Math.hypot(a.x - b.x, a.y - b.y) <= 0.35 * Math.min(a.width, b.width);
+  }
+
+  // Stretch only flat exposures. Exclude the square frame's black padding
+  // from the histogram and leave the actual portrait pixels untouched.
+  function exposure(image) {
+    const { data, s, width, height } = image;
+    const bins = new Uint16Array(256);
+    let n = 0;
+    for (let i = 0; i < size*size; i++) {
+      const x = image.x + (i % size + 0.5) / s;
+      const y = image.y + (Math.floor(i/size) + 0.5) / s;
+      if (x < 0 || y < 0 || x >= width || y >= height) continue;
+      bins[(data[4*i] + 2*data[4*i+1] + data[4*i+2]) >> 2]++;
+      n++;
+    }
+    let lo = 0, hi = 255, left = 0, right = 0;
+    while (lo < 255 && (left += bins[lo]) <= n*0.01) lo++;
+    while (hi > 0 && (right += bins[hi]) <= n*0.01) hi--;
+    // A distant subject on a flat backdrop can occupy very few pixels.
+    // Never amplify its colors using the backdrop's narrow range.
+    if (hi-lo < 6 || hi-lo > 80 || Math.max(...bins) > n*0.65) return null;
+    return { mid:(hi+lo)/2, gain:Math.min(12, 190/(hi-lo)) };
+  }
+
+  function enhance(image, levels) {
+    if (!levels) return image;
+    const data = image.data.slice();
+    for (let j = 0; j < data.length; j += 4) {
+      for (let c = 0; c < 3; c++) data[j+c] = 128 + (data[j+c] - levels.mid)*levels.gain;
+    }
+    return { ...image, data };
+  }
+
+  // A quarter turn permutes input pixels exactly. Map both ear and face
+  // center back to the letterboxed frame before comparing or returning.
+  function* sideways(model, image, target, turn) {
+    const data = new Uint8ClampedArray(image.data.length);
+    const src = new Uint32Array(image.data.buffer, image.data.byteOffset, size*size);
+    const dst = new Uint32Array(data.buffer);
+    for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
+      dst[y*size+x] = src[turn > 0 ? (size-1-x)*size+y : x*size+size-1-y];
+    }
+    const face = yield* detect(model, data);
+    if (!face || face.score < 0.8) return [];
+    const undo = (x, y) => turn > 0 ? { x:y, y:size-x } : { x:size-y, y:x };
+    const center = undo(face.center.x, face.center.y);
+    if (target && !sameFace(target, bounds({ ...face, center }, image))) return [];
+    const rotated = { x:0, y:0, width:size, height:size, s:1, data };
+    const points = yield* mirror(model, rotated, face, lobes(face, rotated), true);
+    return points.map(p => {
+      const q = undo(p.x*size, p.y*size);
+      return { ...p, x:(image.x+q.x/image.s)/image.width, y:(image.y+q.y/image.s)/image.height,
+        faceWidth:p.faceWidth/image.s, roll:p.roll-turn*90 };
+    }).filter(p => p.x > 0 && p.x < 1 && p.y > 0 && p.y < 1);
+  }
+
+  function* search(model, canvas) {
+    const full = frame(canvas, 1);
+    const first = yield* detect(model, full.data);
+    let target = first && bounds(first, full);
+    const refocus = crop => frame(canvas, 1, crop);
+    const levels = exposure(full);
+    const normalized = enhance(full, levels);
+    const crop = box => enhance(refocus(box), levels);
+    if (levels) {
+      const face = yield* detect(model, normalized.data);
+      if (face && face.score >= 0.8 && (!target || sameFace(target, bounds(face, full)))) {
+        if (!target) target = bounds(face, full);
+        const points = yield* passes(model, normalized, crop, face);
+        if (points.length) return points;
+      }
+    }
+    if (first && first.score >= 0.72) {
+      const points = yield* passes(model, full, refocus, first);
+      if (points.length) return points;
+    }
+    const center = enhance(frame(canvas, 0.58), levels);
+    const middle = yield* detect(model, center.data);
+    if (middle && (!target || (middle.score >= 0.8 && sameFace(target, bounds(middle, center))))) {
+      if (!target) target = bounds(middle, center);
+      const points = yield* passes(model, center, crop, middle, middle.score < 0.72);
+      if (points.length) return points;
+    }
+    // Search four overlapping tiles for distant, off-axis subjects. Do
+    // not let scan order choose between competing people. Only the best
+    // tile gets a high-resolution verification and a reflection check.
+    const { width, height } = canvas;
+    const side = 0.55*Math.max(width, height);
+    const starts = limit => limit <= side ? [(limit-side)/2] : [0, limit-side];
+    const hits = [];
+    const rows = target && target.width > 0.5*side ? [] : starts(height);
+    for (const y of rows) for (const x of starts(width)) {
+      const view = crop({x,y,side});
+      const face = yield* detect(model, view.data);
+      if (!face) continue;
+      const box = bounds(face, view);
+      if ((!target || sameFace(target, box)) && face.width < 48) hits.push({ view, face, box });
+    }
+    hits.sort((a,b) => b.face.score-a.face.score);
+    if (hits.length) {
+      const best = hits[0];
+      if (hits.some(hit => !sameFace(best.box, hit.box))) return [];
+      if (!target) target = best.box;
+      const points = yield* passes(model, best.view, crop, best.face, true);
+      if (points.length) return points;
+    }
+    for (const turn of [1,-1]) {
+      const points = yield* sideways(model, normalized, target, turn);
+      if (points.length) return points;
+    }
+    return [];
   }
 
   // The Node test API can consume the generator synchronously. The optional
@@ -375,23 +501,17 @@
   async function suggest(canvas) {
     if (!canvas || !canvas.width || !canvas.height) return [];
     const model = await load();
-    // Retry a tighter upper-center crop when a face occupies a small part of
-    // a full-length portrait. All positions remain relative to the full photo.
-    for (const scale of [1, 0.58]) {
-      await new Promise(resolve => setTimeout(resolve, 0));
-      const image = frame(canvas, scale);
-      // Keep taps and scrolling responsive during CPU inference on phones.
-      const work = passes(model, image, crop => frame(canvas, scale, crop));
-      let start = Date.now(), step;
-      while (!(step = work.next()).done) {
-        if (Date.now() - start >= 12) {
-          await new Promise(resolve => setTimeout(resolve, 0));
-          start = Date.now();
-        }
+    await new Promise(resolve => setTimeout(resolve, 0));
+    // Keep taps and scrolling responsive during CPU inference on phones.
+    const work = search(model, canvas);
+    let start = Date.now(), step;
+    while (!(step = work.next()).done) {
+      if (Date.now() - start >= 12) {
+        await new Promise(resolve => setTimeout(resolve, 0));
+        start = Date.now();
       }
-      if (step.value.length) return step.value;
     }
-    return [];
+    return step.value;
   }
 
   if (typeof module === 'object' && module.exports) module.exports = { weights, estimate, lobes, suggest };

@@ -163,3 +163,67 @@ test('A stalled model body times out, retries once, and allows a subsequent load
   assert.equal(attempts.length, 3);
   assert.ok(attempts.every(p => p.mode === 'same-origin' && p.url === 'studio/assets/vision/blaze_face_short_range.tflite'));
 });
+
+// Sample a virtual scene on demand. Each crop reads the same source WebP
+// at a different resolution, as drawImage would in the browser.
+function rasterize(source, {width,height,items}, dx, dy, w, h) {
+  const data = new Uint8ClampedArray(128*128*4);
+  for (let y=0; y<128; y++) for (let x=0; x<128; x++) {
+    const u=(x+0.5-dx)/w, v=(y+0.5-dy)/h;
+    if (u<0 || v<0 || u>=1 || v>=1) continue;
+    const j=4*(y*128+x);
+    data.fill(155,j,j+3);
+    data[j+3]=255;
+    for (const {cx=0.5,cy=0.5,scale=1,angle=0,contrast=1} of items) {
+      const a=angle*Math.PI/180, c=Math.cos(a), s=Math.sin(a);
+      const k=128/scale/Math.max(width,height);
+      const X=k*(u-cx)*width, Y=k*(v-cy)*height;
+      const sx=Math.floor(64+X*c+Y*s), sy=Math.floor(64-X*s+Y*c);
+      if (sx<0 || sy<0 || sx>=128 || sy>=128) continue;
+      for (let i=0; i<3; i++) data[j+i]=155+contrast*(source[4*(sy*128+sx)+i]-155);
+    }
+  }
+  return data;
+}
+
+test('Real-model fallback recovers distant, flat and tilted portraits and rejects competing subjects', async t => {
+  const source=sample(t);
+  if (!source) return;
+  t.mock.method(globalThis, 'fetch', async () => ({ ok:true,
+    arrayBuffer:async () => file.buffer.slice(file.byteOffset, file.byteOffset + file.byteLength) }));
+  let draws=0;
+  globalThis.document={ createElement:() => ({ getContext:() => {
+    let data;
+    return {
+      drawImage(...args) { draws++; data=rasterize(source,...args); },
+      getImageData:() => ({data})
+    };
+  } }) };
+  t.after(() => { delete globalThis.document; });
+  const corners=[[0.16,0.18],[0.84,0.19],[0.14,0.83],[0.87,0.82]];
+  const cases=[
+    ...corners.flatMap(([cx,cy]) => [0.115,0.15].map(scale => ({cx,cy,scale}))),
+    {width:96,cx:0.15,cy:0.2,scale:0.15},
+    {height:96,cx:0.83,cy:0.82,scale:0.15},
+    {angle:110,scale:0.74}, {height:96,angle:-102,scale:0.74},
+    {contrast:0.07,scale:0.74}, {contrast:0.1,scale:0.74}
+  ];
+  for (const item of cases) {
+    draws=0;
+    const {width=128,height=128,cx=0.5,cy=0.5,angle=0,scale}=item;
+    const points=await suggest({width,height,items:[item]});
+    const detail=JSON.stringify({item,points});
+    assert.equal(points.length,1,detail);
+    assert.equal(points[0].side,1,detail);
+    const rad=angle*Math.PI/180, c=Math.cos(rad), s=Math.sin(rad);
+    const k=scale*Math.max(width,height);
+    // The bundled lobe lies near (0.72, 0.45) in the original photo.
+    const dx=(points[0].x-cx)*width-(0.22*c+0.05*s)*k;
+    const dy=(points[0].y-cy)*height-(-0.05*c+0.22*s)*k;
+    assert.ok(Math.hypot(dx,dy) < 0.1*0.584*k,detail);
+    assert.ok(Math.abs(points[0].roll-angle)<20,detail);
+    assert.ok(draws<=7);
+  }
+  assert.deepEqual(await suggest({width:128,height:128,items:[cases[0],cases[6]]}),[]);
+  assert.deepEqual(await suggest({width:128,height:96,items:[]}),[]);
+});

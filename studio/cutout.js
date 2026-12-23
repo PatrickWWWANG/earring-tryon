@@ -221,13 +221,186 @@
     return removed;
   }
 
-  function key(image, background, threshold, gradient) {
+  // Follow gradual lighting changes outwards from known background. An
+  // abrupt edge blocks propagation, including where a pale stone happens
+  // to match the average paper color. Never fill enclosed hoop openings.
+  function traceSurface(distance, src, w, h, noise, [red,green,blue]) {
+    const size=w*h;
+    const queue=new Uint32Array(size), seen=new Uint8Array(size);
+    const tolerance=Math.min(4,2+noise), seedLimit=2+noise*2;
+    let count=0, shaded=0;
+    function add(p) {
+      seen[p]=1;
+      queue[count++]=p;
+    }
+    function extend(p,q) {
+      if (seen[q] || distance[q]>58) return;
+      if (distance[q]>seedLimit && (Math.abs(src[p*4]-src[q*4])>tolerance ||
+          Math.abs(src[p*4+1]-src[q*4+1])>tolerance ||
+          Math.abs(src[p*4+2]-src[q*4+2])>tolerance)) return;
+      if (distance[q]>seedLimit) {
+        const i=q*4;
+        if (Math.abs(src[i]-src[i+2])>10 || Math.abs(src[i]-src[i+1])>7) return;
+      }
+      if (distance[q]>10) shaded++;
+      add(q);
+    }
+    for (let x=0;x<w;x++) {
+      if (distance[x]<=seedLimit) add(x);
+      if (distance[size-w+x]<=seedLimit) add(size-w+x);
+    }
+    for (let y=1;y<h-1;y++) {
+      if (distance[y*w]<=seedLimit) add(y*w);
+      if (distance[y*w+w-1]<=seedLimit) add(y*w+w-1);
+    }
+    for (let k=0;k<count;k++) {
+      const p=queue[k], x=p%w;
+      if (x) extend(p,p-1);
+      if (x+1<w) extend(p,p+1);
+      if (p>=w) extend(p,p-w);
+      if (p<size-w) extend(p,p+w);
+    }
+    if (shaded<=size*.035) return null;
+    // Extend the local shade a few pixels under the silhouette. Subtract
+    // it at blended edges so the paper shadow does not become a dark halo.
+    // Gaps between chains need not connect to the outer margin. Accept
+    // interior paper only when its color agrees with the shade interpolated
+    // from actual background on both sides of the gap.
+    const reach=Math.min(120,Math.ceil(w*.16));
+    for (let y=0;y<h;y++) {
+      let left=-1;
+      for (let x=0;x<w;x++) {
+        const p=y*w+x;
+        if (!seen[p]) continue;
+        if (left>=0 && x-left>2 && x-left<=reach) {
+          const a=y*w+left, from=src[a*4+1], slope=(src[p*4+1]-from)/(x-left);
+          for (let q=a+1;q<p;q++) {
+            const d=from+slope*(q-a)-green, i=q*4;
+            if (Math.abs(src[i]-red-d)<=4 && Math.abs(src[i+1]-green-d)<=4 &&
+                Math.abs(src[i+2]-blue-d)<=4) add(q);
+          }
+        }
+        left=x;
+      }
+    }
+    const offset=new Int8Array(size);
+    for (let k=0;k<count;k++) {
+      const p=queue[k];
+      offset[p]=Math.max(-58,Math.min(58,src[p*4+1]-green));
+      distance[p]=0;
+    }
+    function share(p,q) {
+      if (seen[q]) return;
+      offset[q]=offset[p];
+      const i=q*4, d=offset[p];
+      distance[q]=Math.round(contrast(src[i]-red-d,src[i+1]-green-d,src[i+2]-blue-d));
+      add(q);
+    }
+    let first=0;
+    for (let n=0;n<5;n++) {
+      const end=count;
+      for (let k=first;k<end;k++) {
+        const p=queue[k],x=p%w;
+        if (x) share(p,p-1);
+        if (x+1<w) share(p,p+1);
+        if (p>=w) share(p,p-w);
+        if (p<size-w) share(p,p+w);
+      }
+      first=end;
+    }
+    return offset;
+  }
+
+  // A glint that nearly matches the backdrop may be inside a solid
+  // silver surface. Require stronger material on every side. Long uniform
+  // spans or an exact match to the backdrop stay transparent.
+  function reflection(distance,p,w,solid) {
+    for (let axis=0;axis<4;axis++) {
+      const stride=axis===0 ? -1 : axis===1 ? 1 : axis===2 ? -w : w;
+      let k=1;
+      for (;k<=9;k++) {
+        const value=distance[p+stride*k];
+        if (value>solid) break;
+        if (!value && !distance[p+stride*(k+1)]) return false;
+      }
+      if (k>9) return false;
+    }
+    return true;
+  }
+
+  // JPEG chroma can bleed beyond a bright edge on a dark background.
+  // Use the higher-resolution brightness channel to cap that contribution
+  // when there is both clear background and a brighter core on this line.
+  function darkEdge(src,distance,p,w,h,bg,threshold,directions) {
+    const x=p%w, y=Math.floor(p/w);
+    if (x<3 || x+3>=w || y<3 || y+3>=h) return 1;
+    const light=q=>(src[4*q]*2+src[4*q+1]*5+src[4*q+2])/8-bg;
+    const here=light(p);
+    if (here>95 || here< -8) return 1;
+    let best=1;
+    for (const step of directions) {
+      if (distance[p+step]<=distance[p] || distance[p-step]>distance[p]) continue;
+      if (distance[p-step]>threshold && distance[p-2*step]>threshold) continue;
+      const inside=light(p+step);
+      if (inside<here+12) continue;
+      const core=Math.max(inside,light(p+2*step));
+      if (core<60 || here>core*.8) continue;
+      best=Math.min(best,Math.max(0,(here+3)/core));
+    }
+    return best;
+  }
+
+  // A pearl highlight approaches paper color gradually from all sides.
+  // A real aperture usually meets an abrupt metal edge or has a flat
+  // interior. Examine whole connected patches before restoring any pixels.
+  function smoothGlints(src,dst,distance,w,h,solid,visible) {
+    const limit=Math.ceil(visible*.088/255);
+    if (limit<6) return 0;
+    const seen=new Uint8Array(w*h);
+    const queue=new Uint32Array(w*h);
+    const steps=[1,-1,w,-w];
+    let restored=0;
+    for (let start=0;start<seen.length;start++) {
+      if (seen[start] || dst[4*start+3]>=235) continue;
+      let flat=0,edge=0,soft=0,count=1;
+      let reject=false;
+      queue[0]=start;
+      seen[start]=1;
+      for (let head=0;head<count;head++) {
+        const p=queue[head];
+        if (p<w || p>=w*(h-1) || !(p%w) || p%w===w-1) reject=true;
+        if (!distance[p]) flat++;
+        for (const step of steps) {
+          const q=p+step;
+          if (q<0 || q>=w*h || (step===1 && q%w===0) || (step===-1 && p%w===0)) continue;
+          if (dst[4*q+3]<235) {
+            if (seen[q]) continue;
+            seen[q]=1;
+            queue[count++]=q;
+            if (count>limit) reject=true;
+          } else {
+            edge++;
+            if (distance[q]<=solid*2.1+2 && distance[p]<=solid*1.3) soft++;
+          }
+        }
+      }
+      if (reject || count<6 || flat>count*.62 || edge<8 || soft<edge*.72) continue;
+      for (let k=0;k<count;k++) {
+        const i=queue[k]*4;
+        restored+=src[i+3]-dst[i+3];
+        for (let c=0;c<4;c++) dst[i+c]=src[i+c];
+      }
+    }
+    return restored;
+  }
+
+  function key(image, background, threshold, gradient, adaptive, noise) {
     const { width: w, height: h, data: source } = image;
     let [r, g, b] = background;
     const result = new Uint8ClampedArray(source);
     const distance = new Uint8Array(w * h);
-    const fade = 10 + threshold * 0.68;
-    const solid = threshold + fade;
+    let fade = 10 + threshold * 0.68;
+    let solid = threshold + fade;
     const paper = Math.min(r, g, b) >= 185 && Math.max(r, g, b) - Math.min(r, g, b) < 32;
     const gold = new Uint32Array(256);
     const directions = [-1, 1, -w, w, -w-1, -w+1, w-1, w+1];
@@ -254,7 +427,42 @@
     // Only suppress paper shadows for predominantly warm-metal pieces.
     // Keep pearls, silver and other neutral materials on the normal path.
     const metal = warm >= 8 && warm >= dense * 0.3 ? percentile(gold, warm * 0.72) : 0;
-    if (metal) {
+    // Measure the contrast of each photo. A fixed threshold hollows out
+    // white stones on paper and leaves soft edges opaque on dark backdrops.
+    let preserve=false, offsets=null, darkJPEG=false;
+    if (adaptive) {
+      const hist=new Uint32Array(256);
+      let soft=0, middle=0, strong=0;
+      for (let p=0;p<distance.length;p++) {
+        const d=distance[p];
+        hist[d]++;
+        if (d>54) strong++;
+        else if (d>15) middle++;
+        else if (d>=3) soft++;
+      }
+      if (paper && !gradient && soft>distance.length*.18) {
+        offsets=traceSurface(distance,source,w,h,noise,background);
+      }
+      const peak=percentile(hist, distance.length-(strong+middle)*.14);
+      darkJPEG=Math.max(r,g,b)<110 && peak>95 && soft>(strong+middle)*.25;
+      const pale=peak<78 && (!metal || metal<85) && middle>distance.length*.003;
+      const neutral=metal && warm<dense*.83 && soft<Math.max(strong,middle)*.9 && middle<1.5*strong;
+      // Keep the stronger original cutoff for vivid contrast on a
+      // colored surface. Low-contrast material needs a gentler matte.
+      preserve=!!offsets || pale || neutral || (!metal && (paper || peak<100 ||
+        (middle>strong*.12 && soft<middle*.5)));
+      if (preserve) {
+        const amount=threshold/16;
+        // JPEG ringing produces a wide band of weak differences around
+        // sharply contrasting edges. Avoid treating it as translucent wire.
+        const ringing=!offsets && soft>(strong+middle)*.34 && peak>90;
+        const floor=ringing ? 14 : Math.max(.75,noise*1.7,peak*.023);
+        threshold=Math.min(threshold, floor*amount);
+        fade=ringing ? 22 : Math.max(1.5,peak*.072,threshold*.6);
+        solid=threshold+fade;
+      }
+    }
+    if (metal && !preserve) {
       const shadow = new Uint8Array(w*h);
       for (let y = 1; y < h-1; y++) for (let x = 1; x < w-1; x++) {
         const p = y*w+x, d = distance[p];
@@ -282,6 +490,12 @@
         const i = p * 4;
         const a = source[i + 3];
         if (!a) continue;
+        if (preserve && d>noise && (d<24 ||
+            (d<95 && Math.abs(source[i]-source[i+2])<10 && Math.abs(source[i]-source[i+1])<7)) && x>=10 && y>=10 && x+10<w && y+10<h &&
+            reflection(distance,p,w,solid)) {
+          remaining+=a;
+          continue;
+        }
         if (d <= threshold) {
           // Keep a tinted glint encircled by metal. Exact backdrop colors and
           // continuous gaps between chains must still be transparent.
@@ -302,6 +516,11 @@
           g = valueAt(gradient[1], x, y);
           b = valueAt(gradient[2], x, y);
         }
+        if (offsets) {
+          r=background[0]+offsets[p];
+          g=background[1]+offsets[p];
+          b=background[2]+offsets[p];
+        }
         const t = Math.min(1, (d - threshold) / fade);
         let coverage = t * t * (3 - 2 * t);
         // At a real edge, estimate partial coverage from a neighboring
@@ -313,7 +532,11 @@
             const peak = Math.max(l, rt, u, dn);
             if (peak > solid && peak > d) coverage = Math.min(coverage, d / peak);
           }
-          if (paper && d < 235) {
+          if (darkJPEG && d<150) {
+            const edge=darkEdge(source,distance,p,w,h,(r*2+g*5+b)/8,threshold,directions);
+            coverage=Math.min(coverage,edge);
+          }
+          if ((paper || preserve) && d < 235) {
             const edge = paperEdge(source, distance, p, w, h, r, g, b, threshold, solid, directions);
             if (edge < 1) coverage = Math.min(coverage, edge);
             // A strand thinner than a pixel may have no opaque core to
@@ -345,7 +568,12 @@
         remaining += result[i + 3];
       }
     }
-    if (metal && warm>=dense*.55 && warm>450 && threshold>2 && !hasAlpha(source)) {
+    if (paper && preserve && !offsets) {
+      const highlights=smoothGlints(source,result,distance,w,h,solid,remaining);
+      remaining+=highlights;
+      erased-=highlights;
+    }
+    if (metal && !preserve && warm>=dense*.55 && warm>450 && threshold>2 && !hasAlpha(source)) {
       const holes=openwork(source,result,w,h);
       erased+=holes;
       remaining-=holes;
@@ -583,7 +811,77 @@
     return changed;
   }
 
-  function extract(image, { strength = 32, mode = 'auto', sample = null } = {}) {
+  // A product screenshot may have a uniform margin around a second photo.
+  // Find four long aligned transitions, not the bounding box of the subject.
+  // Retain the source coordinate system so a later brush stroke still lines up.
+  function insetPhoto({width:w,height:h,data}) {
+    if (Math.min(w,h)<120) return null;
+    function boundary(length, across, step, stride, reverse) {
+      const votes=new Uint16Array(Math.floor(length*.34));
+      const spacing=Math.ceil(across/100);
+      const start=reverse ? (length-1)*step : 0, delta=reverse ? -step : step;
+      let lines=0;
+      for (let line=0;line<across;line+=spacing) {
+        lines++;
+        const first=4*(start+line*stride);
+        for (let k=1,i=first+delta*4;k<votes.length;k++,i+=delta*4) {
+          if (Math.max(Math.abs(data[i]-data[first]),Math.abs(data[i+1]-data[first+1]),
+              Math.abs(data[i+2]-data[first+2]))<19) continue;
+          votes[k]++;
+          break;
+        }
+      }
+      let peak=0;
+      for (let k=1;k<votes.length;k++) if (votes[k]>votes[peak]) peak=k;
+      return peak>=3 && votes[peak]>=lines*.43 ? peak : null;
+    }
+    const left=boundary(w,h,1,w,false);
+    if (!left) return null;
+    const right=boundary(w,h,1,w,true), top=boundary(h,w,w,1,false), bottom=boundary(h,w,w,1,true);
+    if (!right || !top || !bottom) return null;
+    // A rectangular shadow behind the subject is not a photo frame.
+    // Check for strands or a clasp extending beyond the apparent inset.
+    for (let y=0;y<h;y++) for (let x=0;x<w;x++) {
+      if (x>=left-2 && x<w-right+2 && y>=top-2 && y<h-bottom+2) continue;
+      const i=4*(y*w+x);
+      if (Math.abs(data[i]-data[0])>32 || Math.abs(data[i+1]-data[1])>32 ||
+          Math.abs(data[i+2]-data[2])>32) return null;
+    }
+    const pad=Math.min(7,Math.max(2,Math.round(Math.min(w,h)*.006)));
+    const width=w-left-right-pad*2, height=h-top-bottom-pad*2;
+    if (width<w*.46 || height<h*.46) return null;
+    return {x:left+pad,y:top+pad,width,height};
+  }
+
+  function innerKey(source, rect, strength) {
+    const {x,y,width,height}=rect;
+    const data=new Uint8ClampedArray(width*height*4);
+    for (let j=0;j<height;j++) {
+      const begin=4*((j+y)*source.width+x);
+      data.set(source.data.subarray(begin,begin+width*4),j*width*4);
+    }
+    const inner=extract({width,height,data},{strength,inner:true});
+    if (!inner.removed || !inner.bounds) return null;
+    // A geometric hoop looks like a frame, but the entire central
+    // opening matches the outside. Do not invert jewelry and paper.
+    let visible=0, distinct=0;
+    for (let i=0;i<data.length;i+=4) {
+      const a=inner.data[i+3];
+      if (!a) continue;
+      visible+=a;
+      if (contrast(data[i]-source.data[0],data[i+1]-source.data[1],data[i+2]-source.data[2])>14) {
+        distinct+=a;
+      }
+    }
+    if (distinct<visible*.1) return null;
+    const output={width:source.width,height:source.height,data:new Uint8ClampedArray(source.data.length)};
+    for (let j=0;j<height;j++) {
+      output.data.set(inner.data.subarray(j*width*4,(j+1)*width*4),4*((y+j)*source.width+x));
+    }
+    return {...output,removed:true,background:inner.background,...analyze(output)};
+  }
+
+  function extract(image, { strength = 32, mode = 'auto', sample = null, inner = false } = {}) {
     checkImage(image);
     if (!['auto', 'remove', 'keep'].includes(mode)) throw new TypeError('无法识别抠图模式，请重新选择。');
     const { width, height, data: original } = image;
@@ -592,7 +890,16 @@
     if (mode === 'remove' || (mode === 'auto' && confident && !hasAlpha(original))) {
       const amount = Number.isFinite(+strength) ? Math.max(0, Math.min(100, +strength)) : 32;
       const threshold = 74 * Math.pow(amount / 100, 1.35) + (sample ? 0 : Math.min(7, noise * 0.65));
-      const result = key(image, background, threshold, gradient);
+      const automatic = !sample && (mode==='auto' || !hasAlpha(original));
+      const adaptive = automatic && noise<=4 && Math.min(width,height)>=96;
+      if (!inner && automatic && confident) {
+        const frame=insetPhoto(image);
+        if (frame) {
+          const inset=innerKey(image,frame,amount);
+          if (inset) return inset;
+        }
+      }
+      const result = key(image, background, threshold, gradient, adaptive, noise);
       // A uniform image or a badly keyed border should stay editable in Auto.
       if (mode === 'remove' ||
           (result.remaining >= 32 && result.erased > width * height * 255 * 0.015)) {
@@ -624,7 +931,7 @@
 
   // Automatic placement must never paste an unkeyed photo onto the portrait.
   // Reject uncertain results here, but leave extract() permissive for editing.
-  function isolate(image) {
+  function isolate(image, inferred = false) {
     const cut = extract(image);
     const { width: w, height: h, data } = cut;
     const size = w * h;
@@ -688,6 +995,7 @@
     // A nearly solid inset rectangle is usually the frame of a product photo.
     const area = cut.bounds.width * cut.bounds.height;
     if (area > size * 0.5 && visible > area * 0.97) return null;
+    if ((cut.removed || inferred) && cut.bounds.width>w*.44 && cut.bounds.height>h*.44 && total>area*255*.95) return null;
     const cols = new Float64Array(w), rows = new Float64Array(h);
     for (let y = 0, i = 3; y < h; y++) {
       for (let x = 0; x < w; x++, i += 4) {
@@ -722,7 +1030,7 @@
     return false;
   }
 
-  const api = { extract, analyze, selectRegion, applyRegion, isolate, needsModel };
+  const api = { extract, analyze, selectRegion, applyRegion, isolate, needsModel, insetPhoto };
   if (typeof module === 'object' && module.exports) module.exports = api;
   root.TryCutout = api;
 })(globalThis);

@@ -20,7 +20,7 @@ Open [the editor](http://127.0.0.1:8080/). Local development needs no build step
 
 ### Local models
 
-The editor refines small faces with a closer crop and uses facial landmarks to estimate placement. Two lightweight classifiers help detect dark studs and dangling gold earrings. The cutout editor uses U²-NetP for complex backgrounds. The first complex cutout loads about 20 MB of model and runtime files from this site. It requires a browser with module workers and WebAssembly SIMD. A timeout or a weak result leaves the manual editor available. No photo or face crop is sent to an inference service. See the [processing details](./DESIGN.md#images-and-placement) and [model notices](./studio/assets/segmentation/NOTICE.txt).
+The editor can search overlapping crops, compensate for low contrast and retry rotated faces. It uses facial landmarks to estimate placement. Two lightweight classifiers help detect dark studs and dangling gold earrings. Local shape and color checks also look for reflective hoops, pearl studs and colored drops. The cutout editor uses U²-NetP for complex backgrounds. The first complex cutout loads about 20 MB of model and runtime files from this site. It requires a browser with module workers and WebAssembly SIMD. A timeout or a weak result leaves the manual editor available. No photo or face crop is sent to an inference service. See the [processing details](./DESIGN.md#images-and-placement) and [model notices](./studio/assets/segmentation/NOTICE.txt).
 
 ### Moving and zooming
 
@@ -30,7 +30,7 @@ The editor refines small faces with a closer crop and uses facial landmarks to e
 
 ### Optional adjustments
 
-- If an ear cannot be located, tap the piercing. If background removal is uncertain, try the AI button in the cutout editor, refine the selection or choose another photo. Refine holes and edges, select a side or set the attachment point.
+- If an ear cannot be located, tap the piercing. If background removal is uncertain, draw a box around one earring with a small margin, then run AI extraction on that area. Refine the selection or choose another photo if needed. Refine holes and edges, select a side or set the attachment point.
 - Review the highlighted repair, disable automatic removal or restore a mistaken selection with the brush. Faint, dark, overlapping or partially hidden jewelry can be missed. Local repair estimates what was behind an object.
 - Drag either earring or adjust size, rotation, mirror direction, brightness and warmth. Link a pair to change both sides. Calibrate scale with the length of the piece and a reference near the ear. Paint a protected area or limit edits to a specific ear region for extra control.
 
@@ -57,6 +57,10 @@ Run the JavaScript tests with Node.js 22 or later. The [cutout tests](./tests/cu
 ```sh
 node --test tests/*.test.cjs
 ```
+
+Install Python and Pillow for the WebP fixtures. The [catalog tests](./tests/catalog.test.cjs) render six built-in designs on nine simulated surfaces or lighting conditions. They score soft alpha intersection over union, the sum of the smaller opacities divided by the sum of the larger opacities at each pixel. A failed extraction or incorrect pair split scores zero. The [patterned background tests](./tests/segment-atlas.test.cjs) exercise the actual local model and require the result to pass automatic selection. The browser suite also compresses 18 catalog composites to JPEG.
+
+The [placement tests](./tests/placement.test.cjs) transform one bundled portrait. The [repair tests](./tests/removal-range.test.cjs) generate local scenes with varied lighting, face widths and distractions. They check mask precision, coverage and attachment error. These controlled tests detect regressions. They cannot estimate accuracy on the population of real uploads.
 
 While the local server is running, open the [browser smoke test](http://127.0.0.1:8080/tests/browser.html) and look for `PASS`. After building, run the [full browser test](http://127.0.0.1:8080/tests/browser.html?dist&ai) for the deployed layout, including real segmentation inference on a multicolor background. The optional [offline checker](./verify_pixels.py) runs separately from the app.
 

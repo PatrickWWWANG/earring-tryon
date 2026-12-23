@@ -791,18 +791,17 @@
     choose(design,segmenting===source);
   }
 
-  async function separate(source) {
+  async function separate(source,fallback) {
     let pair=null;
     try {
-      const matte=await TrySegment.segment(source);
-      if (matte && segmenting===source) pair=TryProduct.automatic(source,matte);
+      pair=await TryProduct.separate(source,()=>segmenting===source && state.unresolved===source);
     } catch (error) {
       console.warn(error);
     }
     // A new product, manual style change or undo invalidates this cutout.
     // Changing portrait alone preserves it and the work still in progress.
     if (segmenting!==source || state.unresolved!==source) return;
-    if (pair) useExtracted(source,pair);
+    if (pair || fallback) useExtracted(source,pair || fallback);
     else { segmenting=null; sync(); }
   }
 
@@ -818,7 +817,22 @@
     state.unresolved=source;
     if (needsModel) segmenting=source;
     showPanel('styles');
-    if (needsModel) separate(source);
+    if (needsModel) {
+      // Keep a conservative fallback for WebViews without WASM. A wash
+      // of semi-transparent background or a near-full canvas is not one.
+      const clean=pair && [pair.left,pair.right].every(piece=>{
+        if (!piece) return true;
+        const {width,height,data}=piece.image;
+        if (width*height>source.width*source.height*.7) return false;
+        let solid=0,visible=0;
+        for (let i=3;i<data.length;i+=4) {
+          if (data[i]) visible++;
+          if (data[i]>=192) solid++;
+        }
+        return solid>=visible*.7;
+      });
+      separate(source,clean ? pair : null);
+    }
   }
 
   function prepareProduct(source,prior=null,previous=null) {

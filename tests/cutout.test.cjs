@@ -29,7 +29,7 @@ test('classic script defines the same public API in a browser global', () => {
   const sandbox = {};
   vm.runInNewContext(fs.readFileSync(require.resolve('../studio/cutout.js'), 'utf8'), sandbox);
   assert.deepEqual(Object.keys(sandbox.TryCutout).sort(),
-    ['analyze', 'applyRegion', 'extract', 'isolate', 'needsModel', 'selectRegion']);
+    ['analyze', 'applyRegion', 'extract', 'insetPhoto', 'isolate', 'needsModel', 'selectRegion']);
 });
 
 test('white holes survive inside the jewelry and thin gold chains stay intact', () => {
@@ -238,7 +238,7 @@ test('large flat selections do not depend on the call stack', () => {
 });
 
 // Run the real product entry points and Apply handler without a display.
-function productEditor() {
+function productEditor(segment) {
   const elements = {};
   const document = {
     getElementById(id) {
@@ -266,7 +266,7 @@ function productEditor() {
       return { getContext: () => ({ createImageData: (w, h) => fixture(w, h, clear), putImageData() {} }) };
     }
   };
-  const sandbox = { document, Studio, TryCutout: require('../studio/cutout.js'), Uint8ClampedArray };
+  const sandbox = { document, Studio, TrySegment: { segment }, TryCutout: require('../studio/cutout.js'), Uint8ClampedArray };
   vm.runInNewContext(fs.readFileSync(require.resolve('../studio/product.js'), 'utf8'), sandbox);
   const { automatic, open } = sandbox.TryProduct;
   function reopen(source, product, point) {
@@ -280,7 +280,7 @@ function productEditor() {
     assert.equal(dialog.open, false);
     return result;
   }
-  return { automatic, reopen, dialog };
+  return { automatic, reopen, dialog, separate: sandbox.TryProduct.separate };
 }
 
 test('automatic extraction crops a white-background hoop, preserves the hole and skips stray dust', () => {
@@ -496,4 +496,47 @@ test('Repeated shaded openings are cleared while isolated pearls and color accen
   assert.equal(at(cut,201,250)[3],255);
   const pearl=fixture(240,240).rect(70,70,100,100,gold).rect(113,113,9,9,shadow);
   assert.deepEqual(at(extract(pearl),117,117),shadow);
+});
+
+test('a rectangular hoop is not a product photo with a frame', () => {
+  const ruby = [219,25,63,255];
+  const photo = fixture(120,200).rect(20,20,80,160,ruby).rect(36,36,48,128,white);
+  const {left} = productEditor().automatic(photo);
+  assert.deepEqual(at(left.image,8,8),ruby);
+  assert.equal(at(left.image,40,80)[3],0);
+});
+
+test('AI uses the inner photo and returns an editable full-resolution selection', async () => {
+  const photo=fixture(400,360).rect(50,40,300,280,[44,48,65,255]).rect(146,80,30,170,gold);
+  const ui=productEditor(async part=>{
+    assert.ok(part.width<300 && part.height<280);
+    const output=fixture(part.width,part.height,clear);
+    for (let i=0;i<part.data.length;i+=4) {
+      if (part.data[i]===gold[0]) output.data.set(gold,i);
+    }
+    return output;
+  });
+  const {left}=await ui.separate(photo,()=>true);
+  assert.equal(left.image.width,30);
+  assert.equal(left.image.height,170);
+  assert.equal(left.editState.aiMask[81*photo.width+147],255);
+  assert.deepEqual(ui.reopen(photo,left),left);
+});
+
+test('a fragmented foreground can be retried locally, but never after cancellation', async () => {
+  const source=fixture(500,400,[32,55,74,255]).rect(240,130,20,120,gold);
+  let calls=0;
+  const ui=productEditor(async part=>{
+    calls++;
+    const out=fixture(part.width,part.height,clear);
+    if (part.width===500) return out.rect(240,130,20,20,gold).rect(241,230,19,20,gold);
+    for (let i=0;i<out.data.length;i+=4) if (part.data[i]===235) out.data.set(gold,i);
+    return out;
+  });
+  assert.equal(await ui.separate(source,()=>false),null);
+  assert.equal(calls,1);
+  const pair=await ui.separate(source,()=>true);
+  assert.equal(calls,3);
+  assert.equal(pair.left.image.height,120);
+  assert.deepEqual(ui.reopen(source,pair.left),pair.left);
 });

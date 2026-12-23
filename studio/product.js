@@ -16,7 +16,7 @@
   const smart = () => session.tool === 'dropRegion' || session.tool === 'keepRegion';
   const hints = {
     anchor: '点击耳针与耳垂接触的位置，调整佩戴点。',
-    crop: '拖动框选一只耳环，边缘留一点空隙。',
+    crop: '框选一只耳饰，四周留白，再点「AI 抠图」可只处理框内。',
     sample: '点击背景，去掉整张图中相近的颜色。',
     erase: '涂抹擦除多余部分，放大后可细修边缘。',
     restore: '涂抹找回原图中被擦掉的细节。',
@@ -95,7 +95,7 @@
 
   function automatic(source, matte=null) {
     if (matte && (matte.width!==source.width || matte.height!==source.height)) return null;
-    const cut = TryCutout.isolate(matte || source);
+    const cut = TryCutout.isolate(matte || source, !!matte);
     if (!cut) return null;
     const state = initialState(cut);
     if (matte) {
@@ -114,6 +114,57 @@
     if (!right || Math.min(left.image.height, right.image.height) <
         0.4 * Math.max(left.image.height, right.image.height)) return null;
     return { left, right };
+  }
+
+  // Run inference on the product, not the large border around a catalog
+  // screenshot. Keep the full coordinate system for Restore, halves and Undo.
+  async function modelMatte(source, crop) {
+    if (!crop) return TrySegment.segment(source);
+    const part = await TrySegment.segment(slice(source, crop));
+    if (!part || part.width !== crop.width || part.height !== crop.height) return null;
+    const { width, height } = source;
+    const data = new Uint8ClampedArray(source.data);
+    for (let i = 3; i < data.length; i += 4) data[i] = 0;
+    for (let y = 0; y < crop.height; y++) {
+      const start = ((crop.y + y) * width + crop.x) * 4;
+      for (let x = 0; x < crop.width; x++) {
+        data[start + 4*x + 3] = part.data[(y*crop.width + x)*4 + 3];
+      }
+    }
+    return { width, height, data };
+  }
+
+  // A weak full-frame prediction sometimes consists of disconnected
+  // small pieces. Give the model one closer look when its high-confidence
+  // support is localized, leaving a margin for chains and missing clasps.
+  function focusRegion(matte) {
+    const {width, height, data} = matte;
+    let x0=width, y0=height, x1=0, y1=0, count=0;
+    for (let y=0, i=3; y<height; y++) for (let x=0; x<width; x++, i+=4) {
+      if (data[i]<192) continue;
+      count++;
+      x0=Math.min(x0,x);
+      x1=Math.max(x1,x+1);
+      y0=Math.min(y0,y);
+      y1=Math.max(y1,y+1);
+    }
+    if (count<48 || x1-x0<5 || y1-y0<5) return null;
+    const pad=Math.ceil(Math.max(16,Math.max(x1-x0,y1-y0)*.33));
+    const x=Math.max(0,x0-pad), y=Math.max(0,y0-pad);
+    const w=Math.min(width,x1+pad)-x, h=Math.min(height,y1+pad)-y;
+    return w*h<width*height*.64 ? {x,y,width:w,height:h} : null;
+  }
+
+  async function separate(source, current) {
+    const frame=TryCutout.insetPhoto(source);
+    const matte=await modelMatte(source,frame);
+    if (!current() || !matte || matte.width!==source.width || matte.height!==source.height) return null;
+    const pair=automatic(source,matte);
+    if (pair || frame) return pair;
+    const focus=focusRegion(matte);
+    if (!focus) return null;
+    const closer=await modelMatte(source,focus);
+    return current() && closer ? automatic(source,closer) : null;
   }
 
   function remember() {
@@ -521,7 +572,9 @@
     byId('aiCut').disabled=true;
     byId('aiHint').textContent='首次需加载模型，正在本机抠图…';
     try {
-      const matte=await TrySegment.segment(s.source);
+      const rect=region(prior);
+      const crop=rect.width<s.source.width || rect.height<s.source.height ? rect : TryCutout.insetPhoto(s.source);
+      const matte=await modelMatte(s.source,crop);
       if (s!==session) return;
       if (s.state!==prior) {
         byId('aiHint').textContent='已保留手动修改，可重新尝试 AI 抠图。';
@@ -534,6 +587,7 @@
       remember();
       const initial=initialState(TryCutout.isolate(matte) || TryCutout.extract(matte));
       s.state={...initial, remove:true, aiMask:alphaFrom(matte)};
+      if (crop) s.state.crop=crop;
       s.tuning=null;
       s.tool='anchor';
       s.pendingAI=false;
@@ -618,5 +672,5 @@
     rebuild(true, false, sameBase ? cut : null);
   }
 
-  globalThis.TryProduct = { open, automatic };
+  globalThis.TryProduct = { open, automatic, separate };
 })();

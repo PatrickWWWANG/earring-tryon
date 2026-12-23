@@ -343,6 +343,46 @@ function patternedScene() {
   return scene;
 }
 
+async function jpegCatalog() {
+  const collection = new Image();
+  collection.src='../studio/assets/collection.webp';
+  await collection.decode();
+  const designs = [
+    ['pearl', 161,6,214,499],['hoop',603,42,316,414],
+    ['emerald',1136,31,255,456],['diamond',131,628,275,267],
+    ['chains',688,504,158,510],['flower',1063,554,403,381]
+  ];
+  for (const background of ['#ffffff','#312c36','#e4b194']) {
+    for (const [name,x,y,w,h] of designs) {
+      const width=w+154, height=h+100;
+      const photo=draw(width,height);
+      photo.drawImage(collection,x,y,w,h,77,50,w,h);
+      const reference=photo.getImageData(0,0,width,height).data;
+      photo.globalCompositeOperation='destination-over';
+      photo.fillStyle=background;
+      photo.fillRect(0,0,width,height);
+      const jpeg=await new Promise(resolve=>photo.canvas.toBlob(resolve,'image/jpeg',.8));
+      const image=new Image();
+      image.src=URL.createObjectURL(jpeg);
+      await image.decode();
+      photo.globalCompositeOperation='copy';
+      photo.drawImage(image,0,0);
+      URL.revokeObjectURL(image.src);
+      const source=photo.getImageData(0,0,width,height);
+      const cut=frame.contentWindow.TryCutout.isolate(source);
+      let hit=0, total=0;
+      for (let i=3;i<reference.length;i+=4) {
+        const a=cut?.data[i] || 0;
+        hit+=Math.min(a,reference[i]);
+        total+=Math.max(a,reference[i]);
+      }
+      const iou=hit/total;
+      check(iou >= (name==='chains' ? .84 : .90) && !cut?.splitX,
+        name+' JPEG on '+background+' has alpha IoU '+iou.toFixed(3));
+    }
+  }
+}
+
 async function testSegmentation() {
   const collection=new Image();
   collection.src='../studio/assets/collection.webp';
@@ -627,6 +667,7 @@ async function run() {
 
 window.addEventListener('load', async () => {
   try {
+    await jpegCatalog();
     await run();
     document.body.dataset.status = 'pass';
     heading.textContent = 'PASS — browser smoke test';
