@@ -2,6 +2,12 @@
 (function (root) {
   'use strict';
 
+  const canvasSpace = 'srgb';
+  if (typeof module === 'object' && module.exports) {
+    module.exports = { tagCanvasSrgb };
+    return;
+  }
+
   const box = document.getElementById('resultBox');
   const photo = document.getElementById('resultImg');
   const difference = document.getElementById('difference');
@@ -75,10 +81,49 @@
     canvas.width = width;
     canvas.height = height;
     const ctx = canvas.getContext('2d', {
-      alpha: !opaque, colorSpace: 'srgb', willReadFrequently: true
+      alpha: !opaque, colorSpace: canvasSpace, willReadFrequently: true
     });
     if (!ctx || canvas.width !== width || canvas.height !== height) throw new Error(canvasError);
     return ctx;
+  }
+
+  // Some WebKit builds round individual channels when decoding their own
+  // canvas ICC profile. Use the equivalent standard sRGB tag on our freshly
+  // encoded canvas only. Keep the exact IDAT bytes and audit the final Blob.
+  async function tagCanvasSrgb(png, ctx) {
+    try {
+      // Older canvases use the default sRGB space without exposing it.
+      const space = ctx.getContextAttributes?.()?.colorSpace ?? canvasSpace;
+      if (space !== 'srgb' || !png.arrayBuffer) return png;
+      const header = new Uint8Array(await png.slice(0, 65536).arrayBuffer());
+      const view = new DataView(header.buffer);
+      if (header.length < 33 || view.getUint32(0) !== 0x89504e47 ||
+          view.getUint32(4) !== 0x0d0a1a0a || view.getUint32(8) !== 13 ||
+          view.getUint32(12) !== 0x49484452 || header[24] !== 8 ||
+          (header[25] !== 2 && header[25] !== 6)) return png;
+      let start = 0, end = 0;
+      for (let i = 33; i + 8 <= header.length;) {
+        const size = view.getUint32(i);
+        const next = i + 12 + size;
+        if (next > png.size) return png;
+        const tag = String.fromCharCode(...header.subarray(i + 4, i + 8));
+        if (tag === 'IDAT') {
+          if (!start) return png;
+          // Length, sRGB, perceptual intent (0), CRC.
+          const srgb = Uint8Array.of(0, 0, 0, 1, 115, 82, 71, 66, 0, 174, 206, 28, 233);
+          return new Blob([png.slice(0, start), srgb, png.slice(end)], { type: 'image/png' });
+        }
+        if (tag === 'iCCP') {
+          if (start || size < 4) return png;
+          start = i;
+          end = next;
+        } else if (tag !== 'sBIT' && tag !== 'pHYs') return png;
+        i = next;
+      }
+    } catch {
+      // Keep the original encoder output and full verification on older WebViews.
+    }
+    return png;
   }
 
   async function encode(rendered) {
@@ -91,7 +136,7 @@
       rendered.data = null;
       const png = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
       if (!png || png.type !== 'image/png' || !png.size) throw new Error(canvasError);
-      return png;
+      return tagCanvasSrgb(png, ctx);
     } finally {
       canvas.width = canvas.height = 0;
     }

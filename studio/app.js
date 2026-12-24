@@ -12,6 +12,7 @@
   const adjusted = new WeakMap();
   let base, preview, state, comparison = false, busy = false;
   let locating = null, segmenting = null;
+  let retrying = null;
   let panel = 'styles', brush = 'repair', erasing = false;
   let applying = null, hover = null, pending = false, drag = null, slider = null;
   let paintCache = {}, prepared, covered, protectedArea, zone;
@@ -896,7 +897,8 @@
     let phase, message;
     if (processing) {
       phase='segmenting';
-      message=uploaded ? 'AI 抠图中，首次加载约 20 MB…':'AI 正在抠图，可继续上传人像';
+      message=retrying ? '正在放大耳饰，重新提取细节…'
+        : uploaded ? 'AI 抠图中，首次加载约 20 MB…':'AI 正在抠图，可继续上传人像';
     } else if (unknown) {
       phase='cutout';
       message='耳饰轮廓不清晰，可换图或';
@@ -908,7 +910,8 @@
       message='请在照片上点一下耳洞，即可继续试戴';
     } else if (review) {
       phase='review';
-      message='已试戴，背景中可能还有其他饰品';
+      message=design.localized ? '已从展示背景中提取一只，请检查边缘'
+        : '已试戴，请检查耳饰细节与背景残留';
     } else if (uploaded && custom) {
       phase='ready';
       message='已试戴 · 拖照片移动画面，拖耳饰调整位置';
@@ -952,6 +955,7 @@
   function stopCutout() {
     if (segmenting) window.TrySegment?.cancel();
     segmenting=null;
+    retrying=null;
   }
   function choose(design,automatic=false) {
     stopCutout();
@@ -978,6 +982,7 @@
   }
   function useExtracted(source,pair) {
     const design=productDesign(pair.left,source);
+    if (pair.localized) design.localized=true;
     if (pair.right) design.mate=productDesign(pair.right,source,'自选耳饰（右）');
     if (pair.review) {
       design.review=true;
@@ -988,8 +993,14 @@
 
   async function separate(source,fallback) {
     let pair=null;
+    const current=()=>segmenting===source && state.unresolved===source;
     try {
-      pair=await TryProduct.separate(source,()=>segmenting===source && state.unresolved===source);
+      pair=await TryProduct.separate(source,current,reason=>{
+        if (!current()) return;
+        if (reason==='backing') fallback=null;
+        retrying=reason;
+        updateFlow();
+      });
     } catch (error) {
       console.warn(error);
     }
@@ -997,7 +1008,7 @@
     // Changing portrait alone preserves it and the work still in progress.
     if (segmenting!==source || state.unresolved!==source) return;
     if (pair || fallback) useExtracted(source,pair || fallback);
-    else { segmenting=null; sync(); }
+    else { stopCutout(); sync(); }
   }
 
   function acceptPhoto(source) {
@@ -1034,7 +1045,7 @@
     if (lamaJob) { stopLama(); sync(); }
     TryProduct.open(source,product=>{
       const design=productDesign(product,source,previous?.name);
-      if (previous?.mate && product.editState.half==='left') design.mate=previous.mate;
+      if (previous?.mate && (product.editState.half==='left' || product.editState.keepMate)) design.mate=previous.mate;
       choose(design);
     },prior);
     if (previous?.lengthMm) $('cutLength').value=previous.lengthMm;

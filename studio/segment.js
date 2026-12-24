@@ -8,6 +8,7 @@
   const local = typeof module === 'object' && module.exports;
   const links = local ? require('./links.js') : root.TryLinks;
   const trimap = local ? require('./trimap.js') : root.TryTrimap;
+  const quality = local ? require('./quality.js') : root.TryQuality;
   let pending = null;
   let revision = 0;
 
@@ -250,7 +251,7 @@
         Math.abs(g-src[i+1-row]) + Math.abs(g-src[i+1+row])) * .25;
     }
     const backingColor = [0,0,0], objectColor = [0,0,0];
-    let inside = 0, outside = 0;
+    let inside = 0, outside = 0, pale = 0;
     for (let p = 0, i = 0; p < support.length; p++, i += 4) {
       if (src[i+3] !== 255) continue;
       if (support[p] <= 6) {
@@ -262,19 +263,31 @@
       } else if (data[i+3] >= 192) {
         foreground[bin(i)]++;
         for (let c = 0; c < 3; c++) objectColor[c] += src[i+c];
+        if (support[p] >= 246 && src[i+1] >= 160 && contrast(i) < 5 &&
+            Math.max(src[i],src[i+1],src[i+2])-Math.min(src[i],src[i+1],src[i+2]) < 28) pale++;
         inside++;
       }
     }
     if (outside < w*h*0.1 || inside < 24) return;
     // Only try contour recovery when the predicted object mostly shares
     // colors with the backing. A distinct solid stud should stay solid.
-    let overlap = 0;
-    for (let k = 0; k < bins; k++) overlap += Math.min(backdrop[k]/outside, foreground[k]/inside);
+    let overlap = 0, peak = 0;
+    for (let k = 0; k < bins; k++) {
+      overlap += Math.min(backdrop[k]/outside, foreground[k]/inside);
+      peak = Math.max(peak, backdrop[k]);
+    }
     const backing = i => {
       const k = bin(i);
       return backdrop[k] / (outside*.0001 + backdrop[k] + foreground[k]*outside/inside);
     };
     if (overlap > .48 && recoverHoop(source, data, support, backing)) return;
+    // Satin and pearls can share entire ranges of RGB values. If smooth,
+    // confidently predicted material dominates, color alone gives unreliable
+    // evidence of openings. Leave a flat, distinctive background eligible
+    // for removal even when a large opening looks white to the model.
+    const ambiguous = peak < outside*.55 && overlap > .2;
+    if (ambiguous && pale > inside*.48) return;
+    const facets = ambiguous && pale > inside*.12;
     const common = Math.max(12, outside * 0.0003);
     // Protect shades disproportionately concentrated on the object, e.g.
     // a gemstone that shares its color with a few marks on the fabric.
@@ -391,6 +404,9 @@
               gaps += openings[q];
             }
           }
+          // Faceted stones can reflect the backdrop between broad pale
+          // glints. Protect only deep interiors, never a narrow chain span.
+          if (facets && solid >= 21) continue;
           if (solid >= 17 && gaps <= 12) {
             // A real opening punched through a wider plate can also sit
             // inside a confident prediction. Follow continuous runs of
@@ -517,12 +533,14 @@
     yield;
     // The trimap may reuse support once the chain search is finished.
     trimap?.refine(source, data, support);
+    // Reuse the expendable confidence plane after all consumers finish.
+    const opened = quality?.openings(source, data, support);
     // Suppress the faint skirt of the wider transition so it cannot join
     // independent components or expand the bounds around a one-pixel chain.
     for (let i = 3; i < data.length; i += 4) {
       if (data[i] <= 10 && source.data[i] === 255) data[i] = 0;
     }
-    return { width, height, data, review: repaired > 0 };
+    return { width, height, data, review: repaired > 0 || !!opened };
   }
 
   function refine(source, rgb, mask) {

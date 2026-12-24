@@ -391,31 +391,41 @@
   // A pearl highlight approaches paper color gradually from all sides.
   // A real aperture usually meets an abrupt metal edge or has a flat
   // interior. Examine whole connected patches before restoring any pixels.
-  function smoothGlints(src,dst,distance,w,h,solid,visible,preserve) {
+  function smoothGlints(src,dst,distance,w,h,solid,visible,preserve,polished) {
     const limit=Math.ceil(visible*.088/255);
     if (limit<6) return 0;
-    const seen=new Uint8Array(w*h);
-    const queue=new Uint32Array(w*h);
+    // Keep every sample of a recoverable patch. For larger ones (including
+    // the surrounding paper) recycle popped slots as a breadth-first queue.
+    // At 1800² this caps both buffers together below 1.6 MB.
+    const size=w*h;
+    const seen=new Uint8Array(Math.ceil(size/8));
+    const queue=new Uint32Array(Math.min(size,Math.max(limit,4*(w+h))));
     const steps=[1,-1,w,-w];
     let restored=0;
-    for (let start=0;start<seen.length;start++) {
-      if (seen[start] || dst[4*start+3]>=235) continue;
-      let flat=0,edge=0,soft=0,count=1,glow=0,dim=0,near=0;
+    for (let start=0;start<size;start++) {
+      if ((seen[start>>3] & (1<<(start&7))) || dst[4*start+3]>=235) continue;
+      let flat=0,edge=0,soft=0,count=1,glow=0,dim=0,near=0,bright=0;
       let reject=false;
       queue[0]=start;
-      seen[start]=1;
+      seen[start>>3]|=1<<(start&7);
       for (let head=0;head<count;head++) {
-        const p=queue[head];
+        const p=queue[head%queue.length];
         if (p<w || p>=w*(h-1) || !(p%w) || p%w===w-1) reject=true;
         if (!distance[p]) flat++;
         if (distance[p]<4) near++;
+        if (polished && src[4*p+1]>=245) bright++;
         for (const step of steps) {
           const q=p+step;
           if (q<0 || q>=w*h || (step===1 && q%w===0) || (step===-1 && p%w===0)) continue;
           if (dst[4*q+3]<235) {
-            if (seen[q]) continue;
-            seen[q]=1;
-            queue[count++]=q;
+            const bit=1<<(q&7);
+            if (seen[q>>3] & bit) continue;
+            // If a pathological frontier exceeds the bound, skip the
+            // remaining optional repairs rather than filling a partial patch.
+            if (count-head>queue.length) return restored;
+            seen[q>>3]|=bit;
+            queue[count%queue.length]=q;
+            count++;
             if (count>limit) reject=true;
           } else {
             edge++;
@@ -431,7 +441,10 @@
       // edges and enough internal variation to distinguish them from paper.
       const smooth=preserve && soft>=edge*.72;
       const facet=glow>=edge*.42 && dim<=edge*.22 && near<=count*.74 && count<=limit*.21;
-      if (!smooth && !facet) continue;
+      // Broad specular streaks often have one dark side. Require enough
+      // softly lit boundary and color variation to rule out plain paper.
+      const specular=polished && bright>count*.65 && near<count*.78 && glow>edge*.12;
+      if (!smooth && !facet && !specular) continue;
       for (let k=0;k<count;k++) {
         const i=queue[k]*4;
         restored+=src[i+3]-dst[i+3];
@@ -476,13 +489,19 @@
     const metal = warm >= 8 && warm >= dense * 0.3 ? percentile(gold, warm * 0.72) : 0;
     // Measure the contrast of each photo. A fixed threshold hollows out
     // white stones on paper and leaves soft edges opaque on dark backdrops.
-    let preserve=false, offsets=null, darkJPEG=false;
+    let preserve=false, offsets=null, darkJPEG=false, cast=0;
     if (adaptive) {
       const hist=new Uint32Array(256);
       let soft=0, middle=0, strong=0;
       for (let p=0;p<distance.length;p++) {
         const d=distance[p];
         hist[d]++;
+        // Require a substantial area of weakly tinted paper. JPEG ringing
+        // around bright petals and chains can look like isolated shadows.
+        if (metal && d>=20 && d<=85) {
+          const chroma=source[4*p]-source[4*p+2];
+          if (chroma>5 && chroma<d*.55) cast++;
+        }
         if (d>54) strong++;
         else if (d>15) middle++;
         else if (d>=3) soft++;
@@ -509,7 +528,12 @@
         solid=threshold+fade;
       }
     }
-    if (metal && !preserve) {
+    // Reflections on polished gold range from near white to deep amber.
+    // A flat-colored lattice or a mixed silver setting uses the ordinary key.
+    const polished=adaptive && !preserve && !gradient && paper && Math.min(r,g,b)>235 &&
+      metal>80 && warm>dense*.92 && warm>w*h*.025 && cast>warm*.09 &&
+      percentile(gold,warm*.9)-percentile(gold,warm*.1)>45;
+    if (metal && !preserve && !polished) {
       const shadow = new Uint8Array(w*h);
       for (let y = 1; y < h-1; y++) for (let x = 1; x < w-1; x++) {
         const p = y*w+x, d = distance[p];
@@ -600,6 +624,13 @@
             }
           }
         }
+        if (polished && source[i+1]>=150 && source[i]+8>=source[i+1] && source[i+1]+8>=source[i+2]) {
+          // Gold casts warm shadows too. Discount their weak chroma in
+          // proportion to the darkening, leaving saturated metal opaque.
+          const color=source[i]-source[i+2];
+          const shade=Math.min(46,.61*(255-source[i+1]));
+          coverage=Math.min(coverage,Math.max(0,(color-shade-9)/14));
+        }
         if (coverage < 1) {
           // Remove the old backdrop's contribution before compositing on hair.
           const opacity = Math.round(a * coverage);
@@ -618,14 +649,14 @@
     let holes=0;
     // Repeated gray apertures can make a mostly gold lattice look like
     // mixed material. Require stronger metal support in that case.
-    if (metal && !offsets && warm>=dense*(preserve ? .78 : .55) &&
+    if (metal && !polished && !offsets && warm>=dense*(preserve ? .78 : .55) &&
         warm>450 && threshold>2 && !hasAlpha(source)) {
       holes=openwork(source,result,w,h,metal);
       erased+=holes;
       remaining-=holes;
     }
-    if (!holes && paper && (preserve || (adaptive && threshold>=8 && threshold<=20)) && !offsets) {
-      const highlights=smoothGlints(source,result,distance,w,h,solid,remaining,preserve);
+    if (!holes && paper && (polished || preserve || (adaptive && threshold>=8 && threshold<=20)) && !offsets) {
+      const highlights=smoothGlints(source,result,distance,w,h,solid,remaining,preserve,polished);
       remaining+=highlights;
       erased-=highlights;
     }

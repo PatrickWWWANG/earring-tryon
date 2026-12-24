@@ -497,6 +497,17 @@ async function testChandelier() {
   const after=next.getContext('2d').getImageData(0,0,next.width,next.height).data;
   check(before.length===after.length && before.every((v,i)=>after[i]===v),
     'Replaying the matte and toggling the light never bakes a tint into the product');
+  if (new URLSearchParams(location.search).has('ai')) {
+    const mate=get('custom').current.mate;
+    get('custom').querySelector('button.plain').click();
+    get('aiCut').click();
+    await waitFor(()=>!get('aiCut').disabled,'refine the left pendant');
+    get('useProduct').click();
+    await waitFor(()=>!get('productBox').open && ready(),'accept the refined pendant');
+    const refined=get('custom').current;
+    check(mate && refined.editState.aiMask && refined.mate===mate,
+      'Refining the left earring with AI retains the original right earring');
+  }
 }
 
 async function run() {

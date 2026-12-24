@@ -238,7 +238,7 @@ test('large flat selections do not depend on the call stack', () => {
 });
 
 // Run the real product entry points and Apply handler without a display.
-function productEditor(segment) {
+function productEditor(segment, locator = require('../studio/locator.js')) {
   const elements = {};
   const document = {
     getElementById(id) {
@@ -267,7 +267,8 @@ function productEditor(segment) {
     }
   };
   const sandbox = { document, Studio, TrySegment: { segment }, TryCutout: require('../studio/cutout.js'),
-    TrySubject: require('../studio/subject.js'), Uint8ClampedArray };
+    TrySubject: require('../studio/subject.js'), TryQuality: require('../studio/quality.js'),
+    TryLocator: locator, Uint8ClampedArray };
   vm.runInNewContext(fs.readFileSync(require.resolve('../studio/product.js'), 'utf8'), sandbox);
   const { automatic, open } = sandbox.TryProduct;
   function reopen(source, product, point) {
@@ -283,6 +284,81 @@ function productEditor(segment) {
   }
   return { automatic, reopen, dialog, separate: sandbox.TryProduct.separate };
 }
+
+test('display cards trigger at most one crop and never serve as a fallback',async()=>{
+  const source=fixture(400,400,[52,30,20,255]).rect(114,100,30,100,gold);
+  const crop={x:80,y:75,width:100,height:180};
+  for (const mode of ['good','no match','cancel','empty','clipped','second card','offline']) {
+    let calls=0;
+    const reasons=[];
+    const ui=productEditor(async part=>{
+      calls++;
+      const result=fixture(part.width,part.height,clear);
+      if (calls===1) return result.rect(58,62,284,276,gold);
+      assert.equal(part.width,100);
+      assert.equal(part.height,180);
+      if (mode==='offline') throw Error('offline');
+      if (mode==='empty') return result;
+      if (mode==='second card') return result.rect(12,17,75,135,gold);
+      return result.rect(mode==='clipped'?0:34,25,30,100,gold);
+    },{locate:()=>mode==='no match'?null:crop});
+    const task=ui.separate(source,()=>mode!=='cancel'||calls===1,reason=>reasons.push(reason));
+    if (mode==='offline') await assert.rejects(task,/offline/);
+    else {
+      const pair=await task;
+      if (mode==='good') {
+        assert.ok(pair.localized && pair.review && !pair.right);
+        assert.deepEqual(pair.left.editState.crop,crop);
+        const replay=ui.reopen(source,pair.left);
+        assert.deepEqual(replay.image.data,pair.left.image.data);
+        assert.equal(replay.anchorY,pair.left.anchorY);
+      } else assert.equal(pair,null,mode);
+    }
+    assert.equal(calls,mode==='no match'?1:2);
+    assert.deepEqual(reasons,['backing']);
+  }
+});
+
+test('large round studs are kept while comparable rectangular displays require a closer look',()=>{
+  const Q=require('../studio/quality.js');
+  const stud=fixture(240,240);
+  for (let y=30;y<=210;y++) {
+    const dx=Math.floor(Math.sqrt(90**2-(y-120)**2));
+    stud.rect(120-dx,y,2*dx+1,1,gold);
+  }
+  assert.ok(productEditor().automatic(stud)?.left);
+  const card=fixture(240,240,clear).rect(40,30,160,180,gold);
+  assert.ok(Q.backing(Q.profile(card)));
+  assert.ok(productEditor().automatic(card)?.left);
+  assert.equal(productEditor().automatic(fixture(240,240).rect(40,30,160,180,gold)),null);
+});
+
+test('a nearby matching pair can exclude a distinctly colored prop on another row',()=>{
+  const matte=fixture(400,400,clear).rect(107,145,55,90,gold).rect(237,145,55,90,gold);
+  const source=fixture(400,400);
+  const ui=productEditor();
+  assert.equal(ui.automatic(source,matte.rect(310,316,51,66,gold)),null);
+  const pair=ui.automatic(source,matte.rect(310,316,51,66,[20,93,89,255]));
+  assert.ok(pair?.review && pair.left && pair.right);
+  assert.equal(pair.right.image.width,55);
+  assert.equal(pair.right.image.height,90);
+});
+
+test('repeated gaps on dark tinted cloth are cleared without removing the chains',()=>{
+  const {openings}=require('../studio/quality.js');
+  for (const backdrop of [[9,14,41,255],white]) {
+    const source=fixture(256,256,backdrop);
+    const matte=fixture(256,256,clear).rect(87,45,32,160,backdrop);
+    for (const x of [87,96,105,114]) {
+      source.rect(x,45,5,160,gold);
+      matte.rect(x,45,5,160,gold);
+    }
+    const changed=openings(source,matte.data,new Uint8Array(256*256));
+    assert.equal(changed,backdrop!==white);
+    assert.equal(at(matte,93,120)[3],changed?0:255);
+    assert.deepEqual(at(matte,96,120),gold);
+  }
+});
 
 test('automatic extraction crops a white-background hoop, preserves the hole and skips stray dust', () => {
   const { automatic, reopen, dialog } = productEditor();

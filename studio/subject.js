@@ -51,6 +51,33 @@
       Math.abs(a.cx-b.cx)>.72*Math.max(a.width,b.width);
   }
 
+  // A third piece in a flat lay may outweigh either stud. Only suppress it
+  // when the central two agree in size, position, fill and surface color.
+  // Keep rejecting three plausible peers on a row.
+  function distinctPair(anchors, other, labels, w, h, data) {
+    if (anchors.length !== 2) return false;
+    const [a,b] = anchors;
+    if (ratio(a.width,b.width)<.77 || ratio(a.height,b.height)<.77 ||
+        ratio(a.mass,b.mass)<.75 || Math.abs(a.cy-b.cy)>.16*Math.max(a.height,b.height) ||
+        Math.abs((a.cx+b.cx)/2-w/2)>.14*w || Math.abs((a.cy+b.cy)/2-h/2)>.17*h ||
+        Math.abs(other.cy-(a.cy+b.cy)/2)<.85*Math.max(a.height,b.height) ||
+        Math.hypot(other.cx/w-.5,other.cy/h-.5)<.36) return false;
+    function color(part) {
+      let r=0,g=0,b=0,n=0;
+      const step=Math.max(1, Math.floor(Math.min(part.width,part.height)/64));
+      for (let y=part.y0;y<part.y1;y+=step) for (let x=part.x0;x<part.x1;x+=step) {
+        const p=y*w+x;
+        if (labels[p]!==part.id || data[4*p+3]<160) continue;
+        r+=data[4*p]; g+=data[4*p+1]; b+=data[4*p+2]; n++;
+      }
+      return n>=16 ? [r/n,g/n,b/n] : null;
+    }
+    const u=color(a), v=color(b), t=color(other);
+    if (!u || !v || !t) return false;
+    const distance=(l,r)=>Math.hypot(l[0]-r[0],l[1]-r[1],l[2]-r[2]);
+    return distance(u,v)<38 && Math.min(distance(u,t),distance(v,t))>65;
+  }
+
   // Retain disconnected clasps, chain links and pendants. A vertical gap is
   // common, but a distant side prop should not change the mounting point.
   function attached(a,b,w,h) {
@@ -73,11 +100,38 @@
     if (mates.length>1) return {review:true};
     const anchors=mates.length ? [main,mates[0]] : [main];
     const keep=new Set(anchors);
+    const props=new Set();
+    for (const b of parts) {
+      if (!keep.has(b) && b.mass>.35*main.mass &&
+          distinctPair(anchors,b,labels,w,h,data)) props.add(b);
+    }
+    // Tiny highlights inside the discarded object are often disconnected
+    // from its rim. Do not let the loose-drop rule attach them to a stud.
+    for (const prop of [...props]) {
+      for (const b of parts) {
+        if (!keep.has(b) && b.cx>=prop.x0 && b.cx<=prop.x1 &&
+            b.cy>=prop.y0 && b.cy<=prop.y1) props.add(b);
+      }
+    }
+    // On a mixed display, detached flecks of cast shadow can sit inside
+    // a stud's bounds. Keep a repeated detail on both studs, any loose
+    // pendant below the body and anything joined to the main contour.
+    if (inferred && props.size && anchors.every(a=>ratio(a.width,a.height)>.75)) {
+      for (const b of parts) {
+        if (keep.has(b) || b.mass>main.mass*.008) continue;
+        const a=anchors.find(s=>b.x0>=s.x0 && b.x1<=s.x1 && b.y0>=s.y0 && b.y1<=s.y1);
+        if (!a) continue;
+        const mate=a===main ? anchors[1] : main;
+        const dx=b.cx-a.cx, dy=b.cy-a.cy;
+        if (!parts.some(p=>!keep.has(p) && Math.abs(p.cx-mate.cx-dx)<.06*a.width &&
+            Math.abs(p.cy-mate.cy-dy)<.06*a.height)) props.add(b);
+      }
+    }
     const clipped=b=>b.x0<=1 || b.x1>=w-1 || b.y0<=1 || b.y1>=h-1;
     let review=anchors.some(clipped);
     for (const a of keep) {
       for (const b of parts) {
-        if (keep.has(b) || (clipped(b) && b.mass>.035*main.mass)) continue;
+        if (keep.has(b) || props.has(b) || (clipped(b) && b.mass>.035*main.mass)) continue;
         if (attached(a,b,w,h)) {
           if (b.mass>.01*main.mass && Math.max(a.y0-b.y1,b.y0-a.y1)>.07*h) review=true;
           keep.add(b);
@@ -88,7 +142,7 @@
     for (const b of parts) {
       if (keep.has(b)) continue;
       // Comparable, detached objects with no safe pairing are ambiguous.
-      if (b.mass>.35*main.mass && !clipped(b)) return {reject:true};
+      if (b.mass>.35*main.mass && !clipped(b) && !props.has(b)) return {reject:true};
       lost+=b.mass;
     }
     if (lost>main.mass*.08) review=true;

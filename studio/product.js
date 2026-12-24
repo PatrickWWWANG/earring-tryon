@@ -97,6 +97,12 @@
     if (matte && (matte.width!==source.width || matte.height!==source.height)) return null;
     const cut = TryCutout.isolate(matte || source, !!matte, TrySubject.select);
     if (!cut) return null;
+    // A flat background can key out cleanly while leaving the entire
+    // display card. Sending it through the model is safer than fitting it.
+    if (!matte && cut.removed) {
+      const shape=TryQuality.profile(cut);
+      if (TryQuality.backing(shape) || (shape && shape.fill>.86 && TryLocator.locate(source,cut))) return null;
+    }
     const state = initialState(cut);
     if (matte) {
       if (matte.review) cut.review=true;
@@ -160,15 +166,34 @@
     return w*h<width*height*.64 ? {x,y,width:w,height:h} : null;
   }
 
-  async function separate(source, current) {
+  async function separate(source, current, onRetry) {
     const frame=TryCutout.insetPhoto(source);
-    const matte=await modelMatte(source,frame);
+    let matte=await modelMatte(source,frame);
     if (!current() || !matte || matte.width!==source.width || matte.height!==source.height) return null;
+    const shape=TryQuality.profile(matte,frame);
+    const suspect=TryQuality.backing(shape);
+    const crop=shape && shape.fill>.86 ? TryLocator.locate(source,matte) : null;
+    if (crop || suspect) {
+      // Never create a full-resolution product or a fallback from the
+      // rejected backing. Release it before the second WASM heap starts.
+      matte=null;
+      onRetry?.('backing');
+      if (!crop || !current()) return null;
+      const closer=await modelMatte(source,crop);
+      if (!current() || !closer) return null;
+      const localized=candidate(source,closer);
+      if (!localized || !TryQuality.usable(localized.cut,crop)) return null;
+      const piece=localized.pair.left;
+      piece.editState.crop=crop;
+      return {...localized.pair, review:true, localized:true};
+    }
     const first=candidate(source,matte);
     const fallback=first?.pair || null;
     if (frame) return fallback;
     const focus=first ? TrySubject.retry(first.cut) : focusRegion(matte);
     if (!focus) return fallback;
+    matte=null;
+    onRetry?.('focus');
     // Never run two WASM workers concurrently. A failed optional retry must
     // not discard a usable first result or revive an obsolete upload.
     let closer;
@@ -177,7 +202,7 @@
     if (!current()) return null;
     if (!closer) return fallback;
     const second=candidate(source,closer);
-    if (!second) return fallback;
+    if (!second || (!first && TryQuality.backing(TryQuality.profile(second.cut,focus)))) return fallback;
     return !first || TrySubject.improves(first.cut,second.cut,focus) ? second.pair : fallback;
   }
 
@@ -233,7 +258,7 @@
     let r = region();
     s.analysis = TryCutout.analyze(slice(s.work, r));
     if (detectPair && !s.state.split && s.analysis.splitX) {
-      s.state = { ...s.state, split: r.x + s.analysis.splitX, half: 'left', anchor: null };
+      s.state = { ...s.state, split: r.x + s.analysis.splitX, half: 'left', keepMate: false, anchor: null };
       r = region();
       s.analysis = TryCutout.analyze(slice(s.work, r));
       fit = true;
@@ -493,7 +518,7 @@
       }
       remember();
       const crop = { ...rect, x: r.x + rect.x, y: r.y + rect.y };
-      s.state = { ...s.state, crop, half: 'all', split: null, anchor: null };
+      s.state = { ...s.state, crop, half: 'all', split: null, keepMate: false, anchor: null };
       s.tool = 'anchor';
       refresh(true);
     } else if (s.tool === 'sample') {
@@ -613,6 +638,9 @@
       const initial=initialState(TryCutout.isolate(matte,true,TrySubject.select) || TryCutout.extract(matte));
       s.state={...initial, remove:true, aiMask:alphaFrom(matte)};
       if (crop) s.state.crop=crop;
+      // A retry sees only the selected half. Keep the other product even
+      // when the refined crop is now a single unsplit image.
+      if (!initial.split && (prior.half==='left' || prior.keepMate)) s.state.keepMate=true;
       s.tuning=null;
       s.tool='anchor';
       s.pendingAI=false;
