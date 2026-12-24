@@ -28,6 +28,8 @@ On light, plain backgrounds the keyer distinguishes repeated openings in warm me
 
 If the selection may contain another item, the preview includes a review action. Use it to inspect the result on a contrasting background. Erase unwanted regions, restore missing links or crop to one piece and run extraction again. Overlapping items, strong shadows and reflections can still cause errors. Transparent inputs skip the new subject filtering. No additional model download is needed.
 
+After segmentation, the editor looks for a continuous trace between supported ends of broken chains. It rechecks edge opacity and removes color spill using the original product pixels. A long recovered link prompts review. Inspect the chain ends, the space between strands and the mounting point. See [product edge refinement](./DESIGN.md#product-edge-refinement) for the safeguards and mobile memory limits.
+
 ### Enhanced local repair
 
 Standard removal runs automatically. If a repair mask exists, choose the enhancement button to run [LaMa](./studio/assets/lama/NOTICE.txt) on the device. Switch between standard and enhanced previews before saving. If detection misses a piece, paint it in the retouch panel first. Only the most recent enhanced patch stays in memory. Replacing a portrait or changing the removal mask may require another run.

@@ -102,6 +102,21 @@ test('a newer product cancels the old worker and ignores late events from it', a
   assert.equal(jobs[2].stopped, true);
 });
 
+test('a canceled large cutout cannot resume between full-resolution passes', async () => {
+  const source = { width: 640, height: 640, data: new Uint8ClampedArray(640*640*4).fill(255) };
+  source.data[0] = 10;
+  const mask = new Float32Array(320*320);
+  for (let y=80; y<240; y++) mask.fill(1,y*320+80,y*320+240);
+  const api = page(class {
+    postMessage() { this.onmessage({ data:mask }); }
+    terminate() {}
+  });
+  const job = api.segment(source);
+  await new Promise(resolve => setTimeout(resolve,0));
+  api.cancel();
+  assert.equal(await job,null);
+});
+
 test('weak, full-frame and invalid maps fail safely, while partial alpha and hidden RGB survive', () => {
   const source = { width: 320, height: 320, data: new Uint8ClampedArray(320 * 320 * 4).fill(210) };
   const mask = new Float32Array(320 * 320);

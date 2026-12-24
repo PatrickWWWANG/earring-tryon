@@ -68,7 +68,7 @@
       remove: cut.removed, strength: 32, sample: null,
       crop: { x: 0, y: 0, width: cut.width, height: cut.height }, split: cut.splitX,
       half: cut.splitX ? 'left' : 'all', anchor: null,
-      strokes: cut.excluded ? [{ selection: cut.excluded, restore: false }] : []
+      excluded: cut.excluded, strokes: []
     };
   }
 
@@ -99,8 +99,10 @@
     if (!cut) return null;
     const state = initialState(cut);
     if (matte) {
+      if (matte.review) cut.review=true;
       state.aiMask=alphaFrom(matte);
       state.remove=true;
+      globalThis.TryFringe?.restore(source,cut.data);
     }
     function piece(settings) {
       const analysis = settings.split ? TryCutout.analyze(slice(cut, region(settings))) : cut;
@@ -134,7 +136,7 @@
         data[start + 4*x + 3] = part.data[(y*crop.width + x)*4 + 3];
       }
     }
-    return { width, height, data };
+    return { width, height, data, review: part.review };
   }
 
   // A weak full-frame prediction sometimes consists of disconnected
@@ -180,8 +182,16 @@
   }
 
   function remember() {
-    session.history.push(session.state);
-    if (session.history.length > 40) session.history.shift();
+    const { history, state } = session;
+    history.push(state);
+    if (history.length > 40) history.shift();
+    // Sliders and strokes share a mask. Repeated inference creates a new
+    // plane of up to 3.24 MB each time, so cap those independently.
+    const masks = new Set();
+    for (let i=history.length-1; i>=0; i--) {
+      if (history[i].aiMask) masks.add(history[i].aiMask);
+      if (masks.size>3) { history.splice(0,i+1); break; }
+    }
     byId('cutUndo').disabled = false;
   }
 
@@ -249,8 +259,7 @@
     s.matte = remove && !useAI ? { strength, sample, pixels } : null;
     s.work.data.set(pixels.data);
     if (useAI) {
-      // Keep original colors and full-size source pixels for Restore. Tuning
-      // only remaps the uncertain edge of the stored model prediction.
+      // Tune the mask before unmixing the original source colors.
       const exponent = 2 ** ((strength-32)/35);
       for (let p=0,i=3;p<aiMask.length;p++,i+=4) {
         const alpha=aiMask[p];
@@ -259,6 +268,10 @@
           ? 255*(alpha/255)**exponent : alpha);
       }
     }
+    // Match the automatic cut, including the initial prop exclusions.
+    // Later brush operations (especially Restore) still use raw RGBA.
+    if (s.state.excluded) TryCutout.applyRegion(s.source,s.work,s.state.excluded,false);
+    if (useAI) globalThis.TryFringe?.restore(s.source,s.work.data);
     if (!s.pendingAI) byId('aiHint').textContent=useAI
       ? '已应用 AI 抠图，可继续修边':'适合有纹理或多色背景的商品图';
     for (const stroke of strokes) {
@@ -597,7 +610,7 @@
         return;
       }
       remember();
-      const initial=initialState(TryCutout.isolate(matte) || TryCutout.extract(matte));
+      const initial=initialState(TryCutout.isolate(matte,true,TrySubject.select) || TryCutout.extract(matte));
       s.state={...initial, remove:true, aiMask:alphaFrom(matte)};
       if (crop) s.state.crop=crop;
       s.tuning=null;

@@ -446,10 +446,18 @@ async function testSegmentation() {
   masked.drawImage(thumbnail,145-thumbnail.width*ratio/2,25,thumbnail.width*ratio,250);
   examples.append(source.canvas,masked.canvas);
   heading.after(examples);
+  // Compare the unpremultiplied product, including RGB on fine translucent edges.
+  const before=get('custom').current;
+  const pixels=before.image.data.slice();
   get('custom').querySelector('button.plain').click();
   check(get('productBox').open && get('removeBG').checked,'The model result can be manually refined');
   get('useProduct').click();
-  await waitFor(ready,'accept AI cutout');
+  await waitFor(()=>ready() && !get('productBox').open && get('custom').current!==before,'accept AI cutout');
+  const after=get('custom').current;
+  check(before.anchorX===after.anchorX && before.anchorY===after.anchorY &&
+    before.image.width===after.image.width && before.image.height===after.image.height &&
+    pixels.every((v,i)=>after.image.data[i]===v),
+    'Reopening and applying an AI cutout preserves all RGBA values and its attachment point');
 }
 
 async function testChandelier() {

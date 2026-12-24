@@ -5,7 +5,11 @@
   const side = 320;
   const area = side * side;
   const script = root.document?.currentScript?.src;
+  const local = typeof module === 'object' && module.exports;
+  const links = local ? require('./links.js') : root.TryLinks;
+  const trimap = local ? require('./trimap.js') : root.TryTrimap;
   let pending = null;
+  let revision = 0;
 
   // Integrate the footprint of each output pixel, including fractional edges.
   // This avoids skipping narrow chains when shrinking a large product photo.
@@ -465,7 +469,9 @@
     }
   }
 
-  function refine(source, rgb, mask) {
+  // On larger images give the WebView an opportunity to paint or cancel
+  // between passes. Only the thumbnail travels through the WASM worker.
+  function* stages(source, rgb, mask) {
     if (!normalize(mask)) return null;
     const { width, height } = source;
     const data = new Uint8ClampedArray(source.data);
@@ -501,17 +507,33 @@
       }
     }
     if (kept < 6) return null;
+    yield;
     refineDetails(source, data, support);
     refineEdges(source, data);
+    yield;
+    // Keep long repairs reviewable even when reconnecting the parts removes
+    // the geometric gap that would ordinarily trigger the review prompt.
+    const repaired = links?.recover(source, data, support, support) || 0;
+    yield;
+    // The trimap may reuse support once the chain search is finished.
+    trimap?.refine(source, data, support);
     // Suppress the faint skirt of the wider transition so it cannot join
     // independent components or expand the bounds around a one-pixel chain.
     for (let i = 3; i < data.length; i += 4) {
       if (data[i] <= 10 && source.data[i] === 255) data[i] = 0;
     }
-    return { width, height, data };
+    return { width, height, data, review: repaired > 0 };
+  }
+
+  function refine(source, rgb, mask) {
+    const passes = stages(source, rgb, mask);
+    let pass;
+    do { pass = passes.next(); } while (!pass.done);
+    return pass.value;
   }
 
   function cancel() {
+    revision++;
     if (pending) pending(null);
   }
 
@@ -519,12 +541,21 @@
     // A replacement selection must release the previous WASM heap before
     // creating another worker. Late events from a cancelled job are ignored.
     cancel();
+    const job = revision;
     if (!script || !root.Worker || !root.WebAssembly) return null;
     try {
       const rgb = prepare(source);
       if (!rgb) return null;
       const mask = await predict(rgb);
-      return refine(source, rgb, mask);
+      if (!mask || job !== revision) return null;
+      if (source.width*source.height <= 512*512) return refine(source, rgb, mask);
+      const passes = stages(source, rgb, mask);
+      while (job === revision) {
+        const pass = passes.next();
+        if (pass.done) return pass.value;
+        await new Promise(resolve => setTimeout(resolve, 0));
+      }
+      return null;
     } catch {
       // Unsupported WebViews, cached deployment failures and low memory all
       // leave the original available for manual editing.
