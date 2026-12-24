@@ -161,7 +161,7 @@
   // inside each opening. Require several small, smooth neutral regions with
   // nearby gold before discounting them. Leave isolated reflected highlights
   // and colored stones alone. This pass never runs on supplied alpha.
-  function openwork(src, dst, w, h) {
+  function openwork(src, dst, w, h, metal) {
     const n=w*h, candidates=new Uint8Array(n);
     for (let p=0, i=0; p<n; p++,i+=4) {
       if (!dst[i+3]) continue;
@@ -174,15 +174,17 @@
     // Count occupied cells to avoid treating a single small inset as
     // many separate openings. Check local metal support again below.
     const offsets=[1,-1,w,-w];
-    function surrounded(p) {
+    function nearMetal(p, required) {
       let gold=0;
+      const x=p%w;
       for (const d of offsets) {
         for (let j=1; j<=reach; j+=2) {
+          if ((d===1 && x+j>=w) || (d===-1 && x<j) || p+d*j<0 || p+d*j>=n) break;
           const i=(p+d*j)*4;
           if (src[i]>src[i+1]+4 && src[i+1]>src[i+2]+21) {gold++;break;}
         }
       }
-      return gold>=3;
+      return gold>=required;
     }
     let patches=0;
     const cell=Math.max(6,reach);
@@ -193,7 +195,7 @@
         const p=y*w+x;
         if (!candidates[p] || !offsets.every(d=>candidates[p+d])) continue;
         const bin=Math.floor(y/cell)*bins+Math.floor(x/cell);
-        if (!occupied[bin] && surrounded(p)) {
+        if (!occupied[bin] && nearMetal(p,3)) {
           occupied[bin]=1;
           patches++;
         }
@@ -201,22 +203,58 @@
       if (patches>=8) break;
     }
     if (patches<8) return 0;
-    let removed=0;
-    for (let y=reach; y<h-reach; y++) for (let x=reach; x<w-reach; x++) {
-      const p=y*w+x;
-      if (!candidates[p] || !surrounded(p)) continue;
-      let neighbors=0;
-      const i=4*p;
-      for (const d of offsets) {
-        const q=p+d;
-        if (candidates[q] && Math.abs(src[i+1]-src[4*q+1])<23) neighbors++;
+    // JPEG compression tints the paper near a gold edge. Estimate coverage
+    // from the chroma ramp between neutral paper and the piece's metal. This
+    // also reaches faint, detached shadows just outside each opening.
+    const radius=Math.max(2,Math.min(9,Math.round(side*.0075)));
+    const high=Math.max(33,Math.min(54,metal*.39)), low=high*.35;
+    const matte=candidates; // The patch detector no longer needs this plane.
+    for (let p=0;p<n;p++) {
+      const i=4*p, a=dst[i+3];
+      matte[p]=a;
+      if (!a || src[i+1]<94 || p<w*radius || p>=n-w*radius ||
+          p%w<radius || p%w>=w-radius) continue;
+      const r=src[i],g=src[i+1],b=src[i+2];
+      const chroma=Math.max(r,g,b)-Math.min(r,g,b);
+      // A ruby, a green stone or a blue cast can be as dim as a hole.
+      if (chroma>=high || g<b-14 || r<g-12 || (r>g+12 && r-g>g-b+5)) continue;
+      let neutral=0,core=0,green=0;
+      for (const step of offsets) for (let k=1;k<=radius;k++) {
+        const j=4*(p+step*k);
+        if (src[j+1]>105 && Math.abs(src[j]-src[j+2])<24 &&
+            Math.abs(src[j+1]-src[j+2])<18) neutral++;
+        if (src[j]-src[j+2]>high && src[j+1]>src[j+2]+12) core++;
+        if (k<=radius*.68 && src[j+1]>src[j]+4 && src[j+1]>src[j+2]+4) green++;
       }
-      if (neighbors<2) continue;
-      const neutral=Math.min(1,(16-Math.abs(src[i]-src[i+2]))/7);
-      const fade=Math.max(0,Math.min(1,(src[i+1]-100)/44))*neutral*(neighbors/4);
-      const amount=Math.round(dst[i+3]*fade);
-      dst[i+3]-=amount;
-      removed+=amount;
+      // A separate pale pendant may have the same color as a cast shadow.
+      // Require nearby metal, with stronger evidence for a dark opening.
+      if (neutral<3 || green>=3 || (!core && !nearMetal(p,g<200 ? 3 : 1))) continue;
+      if (r>=251 && g>=235 && chroma>14 && neutral<radius*1.5) continue;
+      // A thin strand standing alone between two clear neighbors has no
+      // opaque interior. Do not attenuate it a second time.
+      const alpha=i+3;
+      if ((!dst[alpha-4] && !dst[alpha+4]) || (!dst[alpha-w*4] && !dst[alpha+w*4])) continue;
+      const t=Math.max(0,(chroma-low)/(high-low));
+      matte[p]=Math.round(a*t*t*(3-2*t));
+    }
+
+    // Smooth the alpha within similar colors only. Keep the new openings
+    // and avoid spreading opacity into the original transparent background.
+    let removed=0;
+    for (let y=1;y<h-1;y++) for (let x=1;x<w-1;x++) {
+      const p=y*w+x,i=4*p,a=dst[i+3];
+      if (!a) continue;
+      let sum=matte[p]*2, weight=2;
+      for (const d of offsets) {
+        const j=4*(p+d);
+        const delta=Math.abs(src[i]-src[j])+Math.abs(src[i+1]-src[j+1])+Math.abs(src[i+2]-src[j+2]);
+        const f=Math.max(0,1-delta/90);
+        sum+=f*matte[p+d];
+        weight+=f;
+      }
+      const opacity=Math.min(src[i+3],Math.round(sum/weight));
+      removed+=a-opacity;
+      dst[i+3]=opacity;
     }
     return removed;
   }
@@ -353,7 +391,7 @@
   // A pearl highlight approaches paper color gradually from all sides.
   // A real aperture usually meets an abrupt metal edge or has a flat
   // interior. Examine whole connected patches before restoring any pixels.
-  function smoothGlints(src,dst,distance,w,h,solid,visible) {
+  function smoothGlints(src,dst,distance,w,h,solid,visible,preserve) {
     const limit=Math.ceil(visible*.088/255);
     if (limit<6) return 0;
     const seen=new Uint8Array(w*h);
@@ -362,7 +400,7 @@
     let restored=0;
     for (let start=0;start<seen.length;start++) {
       if (seen[start] || dst[4*start+3]>=235) continue;
-      let flat=0,edge=0,soft=0,count=1;
+      let flat=0,edge=0,soft=0,count=1,glow=0,dim=0,near=0;
       let reject=false;
       queue[0]=start;
       seen[start]=1;
@@ -370,6 +408,7 @@
         const p=queue[head];
         if (p<w || p>=w*(h-1) || !(p%w) || p%w===w-1) reject=true;
         if (!distance[p]) flat++;
+        if (distance[p]<4) near++;
         for (const step of steps) {
           const q=p+step;
           if (q<0 || q>=w*h || (step===1 && q%w===0) || (step===-1 && p%w===0)) continue;
@@ -380,11 +419,19 @@
             if (count>limit) reject=true;
           } else {
             edge++;
+            if (distance[q]<92 && distance[p]<55) glow++;
+            if (distance[q]>118) dim++;
             if (distance[q]<=solid*2.1+2 && distance[p]<=solid*1.3) soft++;
           }
         }
       }
-      if (reject || count<6 || flat>count*.62 || edge<8 || soft<edge*.72) continue;
+      if (reject || count<6 || flat>count*.62 || edge<8) continue;
+      // Faceted highlights have brighter and darker portions of the rim.
+      // Only recover small patches with a bright transition, few deep
+      // edges and enough internal variation to distinguish them from paper.
+      const smooth=preserve && soft>=edge*.72;
+      const facet=glow>=edge*.42 && dim<=edge*.22 && near<=count*.74 && count<=limit*.21;
+      if (!smooth && !facet) continue;
       for (let k=0;k<count;k++) {
         const i=queue[k]*4;
         restored+=src[i+3]-dst[i+3];
@@ -568,15 +615,19 @@
         remaining += result[i + 3];
       }
     }
-    if (paper && preserve && !offsets) {
-      const highlights=smoothGlints(source,result,distance,w,h,solid,remaining);
-      remaining+=highlights;
-      erased-=highlights;
-    }
-    if (metal && !preserve && warm>=dense*.55 && warm>450 && threshold>2 && !hasAlpha(source)) {
-      const holes=openwork(source,result,w,h);
+    let holes=0;
+    // Repeated gray apertures can make a mostly gold lattice look like
+    // mixed material. Require stronger metal support in that case.
+    if (metal && !offsets && warm>=dense*(preserve ? .78 : .55) &&
+        warm>450 && threshold>2 && !hasAlpha(source)) {
+      holes=openwork(source,result,w,h,metal);
       erased+=holes;
       remaining-=holes;
+    }
+    if (!holes && paper && (preserve || (adaptive && threshold>=8 && threshold<=20)) && !offsets) {
+      const highlights=smoothGlints(source,result,distance,w,h,solid,remaining,preserve);
+      remaining+=highlights;
+      erased-=highlights;
     }
     return { data: result, erased, remaining };
   }
@@ -933,11 +984,15 @@
 
   // Automatic placement must never paste an unkeyed photo onto the portrait.
   // Reject uncertain results here, but leave extract() permissive for editing.
-  function isolate(image, inferred = false) {
+  function isolate(image, inferred = false, select = null) {
     const cut = extract(image);
     const { width: w, height: h, data } = cut;
     const size = w * h;
     if (!cut.bounds) return null;
+    // Only filter estimated mattes. Keep photographer-supplied alpha intact.
+    const selection = select && (inferred || cut.removed) ? select(cut, inferred) : null;
+    if (selection?.reject) return null;
+    if (selection?.review) cut.review = true;
     let visible = 0, total = 0;
     for (let i = 3; i < data.length; i += 4) {
       if (!data[i]) continue;
@@ -951,7 +1006,7 @@
     const seen = new Uint8Array(size);
     const queue = new Uint32Array(visible);
     const dust = Math.max(2, Math.min(64, total / 255 * 0.0005));
-    let count = 0, mask = null, removed = 0, largest = 0, edges = 0;
+    let count = 0, mask = selection?.mask || null, removed = 0, largest = 0, edges = 0;
     function visit(p) {
       if (seen[p] || !data[p * 4 + 3]) return;
       seen[p] = 1;
@@ -991,8 +1046,9 @@
     if (visible < 6 || total < 4 * 255 ||
         edges > 0.2 * (w + h) * 2 * 255) return null;
     if (mask) {
-      cut.excluded = { width: w, height: h, offset: 0, mask, count: removed };
+      cut.excluded = { width: w, height: h, offset: 0, mask, count: removed + (selection?.removed || 0) };
       Object.assign(cut, analyze(cut));
+      if (!cut.bounds) return null;
     }
     // A nearly solid inset rectangle is usually the frame of a product photo.
     const area = cut.bounds.width * cut.bounds.height;

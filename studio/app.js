@@ -885,6 +885,7 @@
     const placed=!!selected().point;
     const unknown=!!state.unresolved;
     const processing=unknown && segmenting===state.unresolved;
+    const review=custom && design.review;
     $('demoLabel').hidden=uploaded;
     showPick('uploadPhoto',uploaded ? preview:null,uploaded ? '更换人像':'上传人像',
       !uploaded ? '露出耳垂的照片':locating ? '正在定位…':placed ? '已定位耳垂':'请点耳洞');
@@ -905,6 +906,9 @@
     } else if (uploaded && !placed) {
       phase='manual';
       message='请在照片上点一下耳洞，即可继续试戴';
+    } else if (review) {
+      phase='review';
+      message='已试戴，背景中可能还有其他饰品';
     } else if (uploaded && custom) {
       phase='ready';
       message='已试戴 · 拖照片移动画面，拖耳饰调整位置';
@@ -920,7 +924,9 @@
     }
     if ($('flow').dataset.phase!==phase) $('flow').dataset.phase=phase;
     if ($('progress').textContent!==message) $('progress').textContent=message;
-    $('manualCutout').hidden=!unknown;
+    $('manualCutout').hidden=!unknown && phase!=='review';
+    const label=phase==='review' ? '检查抠图' : '手动抠图';
+    if ($('manualCutout').textContent!==label) $('manualCutout').textContent=label;
     $('oldStatus').hidden=!state.oldChecked || !uploaded;
     $('autoLabel').hidden=!state.oldMask;
     $('cleanOld').checked=state.cleanOld;
@@ -973,6 +979,10 @@
   function useExtracted(source,pair) {
     const design=productDesign(pair.left,source);
     if (pair.right) design.mate=productDesign(pair.right,source,'自选耳饰（右）');
+    if (pair.review) {
+      design.review=true;
+      if (design.mate) design.mate.review=true;
+    }
     choose(design,segmenting===source);
   }
 
@@ -1030,7 +1040,11 @@
     if (previous?.lengthMm) $('cutLength').value=previous.lengthMm;
   }
   $('manualCutout').onclick=()=>{
-    if (!state.unresolved) return;
+    if (!state.unresolved) {
+      const design=state.custom;
+      if (design?.review) prepareProduct(design.source,design.editState,design);
+      return;
+    }
     stopCutout();
     sync();
     prepareProduct(state.unresolved);

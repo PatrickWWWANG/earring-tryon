@@ -361,8 +361,12 @@
         right = p;
       }
     }
-    // Require support in both dimensions. Isolated matching facets and
-    // horizontal streaks should not punch holes in a solid gem.
+    // A facet can reflect the same shade as the surface behind it. Check
+    // both the local color patch and a much wider grid of model samples.
+    // A broad, solid setting can protect a reflection, but a line of high
+    // scores bridging two strands should still allow the gap to be cleared.
+    const step = Math.max(2, Math.round(Math.min(w,h) / 36));
+    const directions = [1, -1, w, -w];
     for (let y = 2; y < h-2; y++) {
       for (let p = y*w+2; p < (y+1)*w-2; p++) {
         if (!(flags[p] & background) || !data[4*p+3]) continue;
@@ -370,7 +374,34 @@
         for (let q = p-2*w; q <= p+2*w; q += w) {
           count += openings[q-2] + openings[q-1] + openings[q] + openings[q+1] + openings[q+2];
         }
-        if (count >= 12) data[4*p+3] = 0;
+        if (count < 12) continue;
+        if (support[p] >= 248) {
+          let solid = 0, gaps = 0;
+          const x = p % w;
+          for (let v = y-2*step; v <= y+2*step; v += step) {
+            if (v < 0 || v >= h) continue;
+            for (let u = x-2*step; u <= x+2*step; u += step) {
+              if (u < 0 || u >= w) continue;
+              const q = v*w+u;
+              if (support[q] >= 245) solid++;
+              gaps += openings[q];
+            }
+          }
+          if (solid >= 17 && gaps <= 12) {
+            // A real opening punched through a wider plate can also sit
+            // inside a confident prediction. Follow continuous runs of
+            // backing, stopping at the first break in each direction.
+            let span = 0;
+            for (const d of directions) {
+              for (let j = 1; j <= 1.5*step; j++) {
+                if ((d === 1 && x+j >= w) || (d === -1 && x < j) || !openings[p+j*d]) break;
+                span++;
+              }
+            }
+            if (span < 2*step) continue;
+          }
+        }
+        data[4*p+3] = 0;
       }
     }
 
@@ -391,6 +422,46 @@
       const match = ((r-g)*u+(b-g)*v)/norm;
       const error = Math.abs((r-g)*v-(b-g)*u)/norm;
       if (match > .5 && error < .75) data[i+3] *= Math.max(0, 1-(match-.5)/.27);
+    }
+  }
+
+  // The 320px guide can average a narrow post and its background into
+  // one color. Re-estimate coverage from nearby source-resolution samples.
+  // Keep the exact endpoints reserved for seeds, so the pass is independent
+  // of scan direction and requires no second full-size image buffer.
+  function refineEdges({ width:w, height:h, data:src }, data) {
+    const weights = new Float32Array(25);
+    for (let y = -2, k = 0; y <= 2; y++) {
+      for (let x = -2; x <= 2; x++) weights[k++] = (1 + x*x + y*y) ** -1.5;
+    }
+    for (let y = 2; y < h-2; y++) {
+      for (let p = y*w+2; p < (y+1)*w-2; p++) {
+        const i = p*4, a = data[i+3] / 255;
+        if (a < .01 || a > .99 || src[i+3] !== 255) continue;
+        let fg = 0, fr = 0, fgreen = 0, fb = 0;
+        let bg = 0, br = 0, bgreen = 0, bb = 0;
+        for (let q = p-2*w, k = 0; q <= p+2*w; q += w) {
+          for (let j = 4*(q-2); j <= 4*(q+2); j += 4, k++) {
+            const weight = weights[k];
+            if (data[j+3] === 255) {
+              fg += weight;
+              fr += src[j]*weight; fgreen += src[j+1]*weight; fb += src[j+2]*weight;
+            } else if (!data[j+3] && src[j+3] === 255) {
+              bg += weight;
+              br += src[j]*weight; bgreen += src[j+1]*weight; bb += src[j+2]*weight;
+            }
+          }
+        }
+        if (!fg || !bg) continue;
+        br /= bg; bgreen /= bg; bb /= bg;
+        const r = fr/fg-br, g = fgreen/fg-bgreen, b = fb/fg-bb;
+        const distance = r*r + g*g + b*b;
+        const dot = (src[i]-br)*r + (src[i+1]-bgreen)*g + (src[i+2]-bb)*b;
+        // Regularize against the existing estimate when the two colors
+        // overlap, and cap the effect of metal glints on neighboring pixels.
+        const change = Math.max(-.25, Math.min(.25, (dot - a*distance)/(distance + 85*85)));
+        data[i+3] = Math.max(1, Math.min(254, (a + change)*255));
+      }
     }
   }
 
@@ -423,13 +494,21 @@
             wd * correction(coeff, d, red, green, blue);
           score += Math.max(-0.55, Math.min(0.55, adjustment));
         }
-        const t = Math.max(0, Math.min(1, (score - 0.16) / 0.68));
+        // Retain soft transitions until the full-resolution edge pass.
+        const t = Math.max(0, Math.min(1, (score - 0.05) / 0.90));
         data[i + 3] *= t * t * (3 - 2 * t);
         if (data[i + 3] >= 64) kept++;
       }
     }
-    if (kept >= 6) refineDetails(source, data, support);
-    return kept >= 6 ? { width, height, data } : null;
+    if (kept < 6) return null;
+    refineDetails(source, data, support);
+    refineEdges(source, data);
+    // Suppress the faint skirt of the wider transition so it cannot join
+    // independent components or expand the bounds around a one-pixel chain.
+    for (let i = 3; i < data.length; i += 4) {
+      if (data[i] <= 10 && source.data[i] === 255) data[i] = 0;
+    }
+    return { width, height, data };
   }
 
   function cancel() {

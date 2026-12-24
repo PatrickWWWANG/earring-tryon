@@ -51,6 +51,7 @@ const publicFiles = [
   'studio/assets/vision/LICENSE.txt',
   'studio/assets/vision/NOTICE.txt',
   'studio/cutout.js',
+  'studio/subject.js',
   'studio/engine.js',
   'studio/product.js',
   'studio/tools.js',

@@ -98,7 +98,7 @@ aside { min-width:0 }
 .picks button.filled .pick-icon>svg,.picks button:not(.filled) canvas { display:none }
 .flow-line { display:flex; align-items:center; justify-content:center; gap:9px; padding:14px 0; text-align:center; min-height:50px; font-size:13px; color:var(--muted); line-height:1.65 }
 #flow[data-phase=ready] #progress { color:#3c6a48 }
-#flow:is([data-phase=cutout],[data-phase=manual]) #progress { color:#955129 }
+#flow:is([data-phase=cutout],[data-phase=manual],[data-phase=review]) #progress { color:#955129 }
 #manualCutout { color:var(--brass); font-size:13px; text-decoration:underline; text-underline-offset:4px; min-height:32px }
 .old-status { margin-bottom:10px; color:var(--muted); font-size:13px; min-height:37px; gap:6px; border-radius:9px; padding:0 10px; background:var(--tint) }
 #reviewOld { min-height:36px; font-size:13px; color:var(--brass) }

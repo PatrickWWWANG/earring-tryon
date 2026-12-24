@@ -22,6 +22,12 @@ Open [the editor](http://127.0.0.1:8080/). Local development needs no build step
 
 The editor can search overlapping crops, compensate for low contrast and retry rotated faces. It uses facial landmarks to estimate placement. Two lightweight classifiers help detect dark studs and dangling gold earrings. Local shape and color checks also look for reflective hoops, pearl studs and colored drops. The cutout editor uses U²-NetP for complex backgrounds. The first complex cutout loads about 20 MB of model and runtime files from this site. It requires a browser with module workers and WebAssembly SIMD. A timeout or a weak result leaves the manual editor available. No photo or face crop is sent to an inference service. See the [processing details](./DESIGN.md#images-and-placement) and [model notices](./studio/assets/segmentation/NOTICE.txt).
 
+### Reviewing a cutout
+
+On light, plain backgrounds the keyer distinguishes repeated openings in warm metal from isolated stones and highlights. For complex images, the local model refines the opacity of uncertain pixels at product resolution. The automatic path checks for aligned pairs, preserves nearby loose drops and suppresses detached props. If a pendant appears to be missing its top, the editor can retry once with a closer crop. The retry must retain the original subject and add a plausible mount. Workers run sequentially.
+
+If the selection may contain another item, the preview includes a review action. Use it to inspect the result on a contrasting background. Erase unwanted regions, restore missing links or crop to one piece and run extraction again. Overlapping items, strong shadows and reflections can still cause errors. Transparent inputs skip the new subject filtering. No additional model download is needed.
+
 ### Enhanced local repair
 
 Standard removal runs automatically. If a repair mask exists, choose the enhancement button to run [LaMa](./studio/assets/lama/NOTICE.txt) on the device. Switch between standard and enhanced previews before saving. If detection misses a piece, paint it in the retouch panel first. Only the most recent enhanced patch stays in memory. Replacing a portrait or changing the removal mask may require another run.

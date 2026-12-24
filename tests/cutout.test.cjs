@@ -266,7 +266,8 @@ function productEditor(segment) {
       return { getContext: () => ({ createImageData: (w, h) => fixture(w, h, clear), putImageData() {} }) };
     }
   };
-  const sandbox = { document, Studio, TrySegment: { segment }, TryCutout: require('../studio/cutout.js'), Uint8ClampedArray };
+  const sandbox = { document, Studio, TrySegment: { segment }, TryCutout: require('../studio/cutout.js'),
+    TrySubject: require('../studio/subject.js'), Uint8ClampedArray };
   vm.runInNewContext(fs.readFileSync(require.resolve('../studio/product.js'), 'utf8'), sandbox);
   const { automatic, open } = sandbox.TryProduct;
   function reopen(source, product, point) {
@@ -539,4 +540,63 @@ test('a fragmented foreground can be retried locally, but never after cancellati
   assert.equal(calls,3);
   assert.equal(pair.left.image.height,120);
   assert.deepEqual(ui.reopen(source,pair.left),pair.left);
+});
+
+test('subject selection keeps matching earrings, soft edges and a separated drop while discarding a prop', () => {
+  const {automatic,reopen}=productEditor();
+  const image=fixture(320,280,[235,175,65,0]);
+  for (const x of [95,193]) {
+    image.rect(x,40,35,140,gold).rect(x+13,197,10,22,gold);
+    image.rect(x-1,50,1,80,[235,175,65,20]);
+  }
+  image.rect(273,0,33,34,gold);
+  const source=fixture(320,280,gold);
+  const saved=image.data.slice();
+  const pair=automatic(source,image);
+  assert.ok(pair?.right && pair.review);
+  for (const piece of [pair.left,pair.right]) {
+    assert.equal(piece.image.width,36);
+    assert.equal(piece.image.height,179);
+    assert.equal(at(piece.image,0,15)[3],20);
+    assert.equal(at(piece.image,15,150)[3],0);
+    assert.equal(at(piece.image,15,170)[3],255);
+    const reopened=reopen(source,piece);
+    assert.ok(Buffer.from(piece.image.data).equals(Buffer.from(reopened.image.data)));
+    assert.equal(reopened.anchorX,piece.anchorX);
+  }
+  assert.deepEqual(image.data,saved);
+});
+
+test('a balanced group of three plausible items does not silently become a pair',()=>{
+  const source=fixture(300,220,white);
+  const matte=fixture(300,220,clear);
+  for (const x of [40,130,220]) matte.rect(x,50,38,130,gold);
+  assert.equal(productEditor().automatic(source,matte),null);
+});
+
+test('a second view recovers a missing stud only when the original drop survives', async()=>{
+  const source=fixture(300,300,[40,45,50,255]);
+  source.rect(114,125,72,102,gold).rect(146,97,8,28,gold).rect(132,78,36,25,gold);
+  for (const mode of ['good','cancel','fails','clipped','swapped']) {
+    let calls=0;
+    const ui=productEditor(async part=>{
+      calls++;
+      const out=fixture(part.width,part.height,clear);
+      out.data.set(part.data);
+      for (let i=3;i<out.data.length;i+=4) out.data[i]=0;
+      if (calls===1) return out.rect(114,125,72,102,gold);
+      if (mode==='fails') throw new Error('worker unavailable');
+      if (mode==='swapped') return out.rect(40,20,30,55,gold);
+      for (let i=0;i<out.data.length;i+=4) if (part.data[i]===gold[0]) out.data.set(gold,i);
+      if (mode==='clipped') out.rect(Math.floor(part.width/2),0,2,40,gold);
+      return out;
+    });
+    const pair=await ui.separate(source,()=>mode!=='cancel'||calls===1);
+    assert.equal(calls,2);
+    if (mode==='cancel') { assert.equal(pair,null); continue; }
+    assert.equal(pair.left.image.height,mode==='good'?149:102,mode);
+    const reopened=ui.reopen(source,pair.left);
+    assert.ok(Buffer.from(pair.left.image.data).equals(Buffer.from(reopened.image.data)));
+    assert.equal(reopened.anchorY,pair.left.anchorY);
+  }
 });

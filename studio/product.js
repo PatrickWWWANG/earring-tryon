@@ -93,9 +93,9 @@
     return alpha;
   }
 
-  function automatic(source, matte=null) {
+  function candidate(source, matte=null) {
     if (matte && (matte.width!==source.width || matte.height!==source.height)) return null;
-    const cut = TryCutout.isolate(matte || source, !!matte);
+    const cut = TryCutout.isolate(matte || source, !!matte, TrySubject.select);
     if (!cut) return null;
     const state = initialState(cut);
     if (matte) {
@@ -109,11 +109,14 @@
     }
     const left = piece(state);
     if (!left) return null;
-    if (!state.split) return { left, right: null };
-    const right = piece({ ...state, half: 'right' });
-    if (!right || Math.min(left.image.height, right.image.height) <
-        0.4 * Math.max(left.image.height, right.image.height)) return null;
-    return { left, right };
+    const right = state.split ? piece({ ...state, half: 'right' }) : null;
+    if (state.split && (!right || Math.min(left.image.height, right.image.height) <
+        0.4 * Math.max(left.image.height, right.image.height))) return null;
+    return { cut, pair: { left, right, review: !!cut.review } };
+  }
+
+  function automatic(source, matte=null) {
+    return candidate(source, matte)?.pair || null;
   }
 
   // Run inference on the product, not the large border around a catalog
@@ -159,12 +162,21 @@
     const frame=TryCutout.insetPhoto(source);
     const matte=await modelMatte(source,frame);
     if (!current() || !matte || matte.width!==source.width || matte.height!==source.height) return null;
-    const pair=automatic(source,matte);
-    if (pair || frame) return pair;
-    const focus=focusRegion(matte);
-    if (!focus) return null;
-    const closer=await modelMatte(source,focus);
-    return current() && closer ? automatic(source,closer) : null;
+    const first=candidate(source,matte);
+    const fallback=first?.pair || null;
+    if (frame) return fallback;
+    const focus=first ? TrySubject.retry(first.cut) : focusRegion(matte);
+    if (!focus) return fallback;
+    // Never run two WASM workers concurrently. A failed optional retry must
+    // not discard a usable first result or revive an obsolete upload.
+    let closer;
+    try { closer=await modelMatte(source,focus); }
+    catch { return current() ? fallback : null; }
+    if (!current()) return null;
+    if (!closer) return fallback;
+    const second=candidate(source,closer);
+    if (!second) return fallback;
+    return !first || TrySubject.improves(first.cut,second.cut,focus) ? second.pair : fallback;
   }
 
   function remember() {
